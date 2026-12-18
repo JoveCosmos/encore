@@ -1,0 +1,22 @@
+{
+  "name": "encore",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "license": "MIT",
+  "description": "Subscriptions, budgets and checkout for Stellar tokens, with no accounts and no custody",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "node server/main.mjs",
+    "demo": "node scripts/demo.mjs",
+    "walk": "node scripts/walk.mjs",
+    "test": "node --test server/"
+  },
+  "dependencies": {
+    "@stellar/freighter-api": "^6.0.2",
+    "@stellar/stellar-sdk": "^17.5.0",
+    "qrcode-generator": "^2.0.4"
+  }
+}

@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pay, Encore</title>
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="wrap">
+  <div class="gap" id="view"></div>
+</main>
+<script src="/vendor/stellar-sdk.js"></script>
+<script src="/vendor/freighter.js"></script>
+<script src="/vendor/qrcode.js"></script>
+<script src="/common.js"></script>
+<script>
+// Everything about a payment is in the link. The page checks it before
+// showing anything, and prints the label as plain text only.
+const q = new URLSearchParams(location.search);
+let terms;
+let paidAlready = false;
+
+function readTerms() {
+  const token = tokenByCode(q.get('token'));
+  if (!token) throw new Error('This link names a token Encore does not know.');
+  const to = q.get('to') || '';
+  if (!StellarSdk.StrKey.isValidEd25519PublicKey(to)) throw new Error('This link has no valid merchant address.');
+  const units = toUnits(q.get('amount') || '', token.decimals);
+  const label = (q.get('label') || '').slice(0, 60);
+  if (q.has('every')) {
+    const period = Number(q.get('every'));
+    if (!Number.isInteger(period) || period < 1) throw new Error('This link has no valid period.');
+    return { kind: 'subscription', to, token, units, label, period };
+  }
+  if (!/^\d{1,20}$/.test(q.get('invoice') || '')) throw new Error('This link has no invoice number.');
+  return { kind: 'invoice', to, token, units, label, invoice: q.get('invoice') };
+}
+
+function qr(text) {
+  const code = qrcode(0, 'M');
+  code.addData(text);
+  code.make();
+  return el('div', { className: 'qr' }, el('img', { src: code.createDataURL(5, 8), alt: 'QR code of the deposit address', width: 220, height: 220 }));
+}
+
+function head() {
+  return el('section', { className: 'stack' },
+    el('p', { className: 'soft', textContent: terms.kind === 'subscription' ? 'Subscription' : 'Invoice ' + terms.invoice }),
+    el('h2', { textContent: terms.label || (terms.kind === 'subscription' ? 'Recurring payment' : 'Payment') }),
+    el('p', { className: 'big num' }, fromUnits(terms.units, terms.token.decimals) + ' ',
+      el('small', { textContent: terms.token.code + (terms.kind === 'subscription' ? ' ' + every(terms.period) : '') })),
+    el('p', { className: 'soft' }, 'To ', el('span', { className: 'mono', textContent: terms.to })));
+}
+
+function subscription() {
+  const periods = el('select', {}, ...[3, 6, 12, 24].map((n) => el('option', { value: n, textContent: `${n} charges`, selected: n === 6 })));
+  const total = el('dd', { className: 'num' });
+  const sum = () => (total.textContent = money((BigInt(terms.units) * BigInt(periods.value)).toString(), terms.token.id));
+  periods.onchange = sum;
+  sum();
+  const go = el('button', { className: 'primary', textContent: wallet.address ? 'Subscribe' : 'Connect wallet to subscribe', onclick: async () => {
+    const done = await act('subscribe', { payer: wallet.address, payee: terms.to, token: terms.token.id, cap: terms.units, period: terms.period, periods: Number(periods.value) }, go);
+    if (done) location.href = '/account?new=' + done.result;
+  } });
+  return el('div', { className: 'ticket' }, head(),
+    el('section', { className: 'stack' },
+      el('dl', { className: 'kv' },
+        el('dt', { textContent: 'First charge' }), el('dd', { textContent: 'Now, when you subscribe' }),
+        el('dt', { textContent: 'Then' }), el('dd', { textContent: `${fromUnits(terms.units, terms.token.decimals)} ${terms.token.code} ${every(terms.period)}` }),
+        el('dt', { textContent: 'You approve' }), el('dd', {}, periods),
+        el('dt', { textContent: 'Most that can ever be taken' }), total),
+      el('p', { className: 'soft', textContent: 'The money stays in your wallet until each charge. The merchant can never take more than the amount per period, and you can cancel at any time from My payments. When the approved charges are used up, nothing more is taken unless you renew.' })),
+    el('section', {}, go));
+}
+
+function invoice(info) {
+  const status = el('p', { className: 'notice', textContent: 'Waiting for payment...' });
+  const go = el('button', { className: 'primary', textContent: wallet.address ? 'Pay from connected wallet' : 'Connect wallet to pay', onclick: async () => {
+    const done = await act('pay_invoice', { from: wallet.address, merchant: terms.to, token: terms.token.id, invoice: terms.invoice, amount: terms.units }, go);
+    if (done) toast('Sent. Waiting for the network to show it...');
+  } });
+  const check = async () => {
+    const now = await api(`/api/invoice?merchant=${terms.to}&n=${terms.invoice}`).catch(() => null);
+    if (!now) return;
+    const got = now.payments.filter((p) => p.token === terms.token.id).reduce((n, p) => n + BigInt(p.amount), 0n);
+    if (got >= BigInt(terms.units)) {
+      paidAlready = true;
+      status.className = 'notice good';
+      status.textContent = `Paid. ${money(got.toString(), terms.token.id)} received.`;
+      go.hidden = true;
+    } else if (got > 0n) {
+      status.textContent = `Part paid: ${money(got.toString(), terms.token.id)} of ${money(terms.units, terms.token.id)} received.`;
+    }
+  };
+  check();
+  clearInterval(invoice.timer);
+  invoice.timer = setInterval(check, 4000);
+  return el('div', { className: 'ticket' }, head(),
+    el('section', { className: 'stack' },
+      qr(info.address),
+      el('p', { className: 'mono', textContent: info.address, style: 'text-align:center' }),
+      el('p', { style: 'text-align:center' }, el('button', { className: 'small', textContent: 'Copy address', onclick: () => navigator.clipboard.writeText(info.address).then(() => toast('Address copied')) })),
+      el('p', { className: 'soft', textContent: `Send exactly ${fromUnits(terms.units, terms.token.decimals)} ${terms.token.code} to this address from any Stellar wallet that can pay a W address. It belongs to this invoice alone, so no memo is needed.` })),
+    el('section', { className: 'stack' }, status, go));
+}
+
+async function draw() {
+  const view = $('#view');
+  try {
+    terms = terms || readTerms();
+    if (terms.kind === 'subscription') return view.replaceChildren(subscription());
+    const info = await api(`/api/invoice?merchant=${terms.to}&n=${terms.invoice}`);
+    view.replaceChildren(invoice(info));
+  } catch (e) {
+    view.replaceChildren(el('p', { className: 'notice', textContent: e.message }));
+  }
+}
+start('/pay', draw);
+</script>
+</body>
+</html>

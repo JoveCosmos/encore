@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Encore, subscriptions and checkout on Stellar</title>
+<meta name="description" content="Recurring payments, spending budgets and checkout for Stellar tokens. No accounts, no custody.">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<main class="wrap">
+  <section class="hero">
+    <h1>Get paid again, without asking again.</h1>
+    <p class="lead">Encore brings subscriptions to Stellar. A customer approves a capped, recurring charge once. It is collected on time, from their own wallet, and they can cancel whenever they like. One-off invoices and spending budgets work the same way.</p>
+    <div class="actions">
+      <a class="button primary" href="/merchant">Start as a merchant</a>
+      <a class="button" href="/account">See my payments</a>
+    </div>
+  </section>
+
+  <section class="three">
+    <div class="card"><h3>Subscriptions</h3><p class="soft">A fixed amount every period. Anyone can trigger a charge that is due, and the contract only ever pays the merchant, so the schedule needs no trusted server.</p></div>
+    <div class="card"><h3>Checkout</h3><p class="soft">Every invoice has its own deposit address. The customer sends a plain transfer from any wallet and the payment is matched with no memo to forget.</p></div>
+    <div class="card"><h3>Budgets</h3><p class="soft">Let a service or an AI agent draw what it needs, up to a cap per period that you set and can revoke. It never sees more than that.</p></div>
+  </section>
+
+  <section class="gap stack">
+    <h2>Live on the network</h2>
+    <div class="stats" id="stats"></div>
+    <p class="soft" id="collected"></p>
+  </section>
+
+  <section class="gap stack">
+    <h2>Recent activity</h2>
+    <ul class="feed" id="feed"></ul>
+  </section>
+</main>
+<script src="/vendor/stellar-sdk.js"></script>
+<script src="/vendor/freighter.js"></script>
+<script src="/common.js"></script>
+<script>
+const LINES = {
+  created: (e) => `${e.fixed ? 'Subscription' : 'Budget'} ${e.id} started, ${short(e.payer)} to ${short(e.payee)}`,
+  pulled: (e) => `Mandate ${e.id} collected ${amountOf(e)}`,
+  missed: (e) => `Mandate ${e.id} missed a charge`,
+  renewed: (e) => `Mandate ${e.id} renewed by the payer`,
+  cancelled: (e) => `Mandate ${e.id} cancelled by ${short(e.by)}`,
+  till_opened: (e) => `Merchant ${short(e.merchant)} opened a till`,
+  invoice_paid: (e) => `${e.invoice ? 'Invoice ' + e.invoice : 'A payment'} paid, ${money(e.amount, e.token)} to ${short(e.merchant)}`,
+};
+let mandates = {};
+function amountOf(e) {
+  const m = mandates[e.id];
+  return m ? money(e.amount, m.token) : fromUnits(e.amount, 7);
+}
+
+async function draw() {
+  const [s, all] = await Promise.all([api('/api/stats'), api('/api/mandates')]);
+  mandates = Object.fromEntries(all.map((m) => [m.id, m]));
+  const cells = [
+    [s.active, 'Active mandates'], [s.subscriptions, 'Subscriptions'], [s.budgets, 'Budgets'],
+    [s.charges, 'Charges collected'], [s.invoicesPaid, 'Invoices paid'], [s.tills, 'Merchant tills'],
+  ];
+  $('#stats').replaceChildren(...cells.map(([n, label]) => el('div', {}, el('b', { className: 'num', textContent: n }), el('span', { textContent: label }))));
+  const sums = Object.entries(s.collected).filter(([, v]) => v !== '0').map(([t, v]) => money(v, t));
+  $('#collected').textContent = sums.length ? `Collected through mandates so far: ${sums.join(' and ')}.` : 'Nothing collected yet. Be the first.';
+  const feed = s.feed.filter((e) => LINES[e.kind]).slice(0, 25);
+  $('#feed').replaceChildren(...(feed.length ? feed.map((e) => el('li', {},
+    el('time', { textContent: when(e.at) }),
+    el('span', { className: 'what', textContent: LINES[e.kind](e) }),
+    el('span', { className: 'mono soft', textContent: e.tx.slice(0, 10), title: e.tx }))) : [el('li', { className: 'empty', textContent: 'No activity in the last week.' })]));
+}
+start('/', async () => { await draw(); });
+setInterval(() => draw().catch(() => {}), 8000);
+</script>
+</body>
+</html>

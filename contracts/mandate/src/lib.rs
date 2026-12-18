@@ -103,6 +103,15 @@ pub struct Missed {
 }
 
 #[contractevent]
+pub struct Renewed {
+    #[topic]
+    pub id: u64,
+    #[topic]
+    pub payee: Address,
+    pub reserved: i128,
+}
+
+#[contractevent]
 pub struct Cancelled {
     #[topic]
     pub id: u64,
@@ -258,6 +267,14 @@ impl MandateContract {
         }
         add_allowance(&env, &m.token, &m.payer, more, approve_until);
         m.reserved += more;
+        // A renewal clears past misses, so keepers that gave up try again.
+        m.misses = 0;
+        Renewed {
+            id,
+            payee: m.payee.clone(),
+            reserved: m.reserved,
+        }
+        .publish(&env);
         save(&env, id, &m);
         Ok(())
     }

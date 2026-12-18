@@ -74,6 +74,7 @@ fn subscription_stops_when_the_approved_periods_run_out() {
     assert_eq!(w.balances.balance(&w.payee), 200);
 
     w.contract.renew(&id, &1, &UNTIL);
+    assert_eq!(w.contract.get(&id).misses, 0);
     pass(&w.env, MONTH);
     assert_eq!(w.contract.charge(&id), true);
     assert_eq!(w.contract.get(&id).misses, 0);
