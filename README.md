@@ -14,7 +14,7 @@ own wallet when it is due, never more than was agreed. The customer can cancel a
   so the schedule does not depend on a trusted server.
 - **Checkout.** A merchant opens a till, a small contract that only pays its owner. Every invoice gets its own deposit
   address on that till (a muxed contract address, CAP-84, starting with W), so the customer pays with a plain token
-  transfer and the payment is matched to its invoice with no memo.
+  transfer, from any wallet that can send to a W address, and the payment is matched to its invoice with no memo.
 - **Budgets.** A payer lets a payee draw any amounts up to a cap per period. This is the same grant with a variable
   amount. It gives a service or an AI agent a spending limit toward one counterparty that the owner can cancel.
 
@@ -26,16 +26,17 @@ needs nobody's permission.
 
 ## What is new compared with a plain checkout
 
-A plain checkout takes one payment and is done. The next month the customer has to come back and pay again, or hand
-their money to a service that pays for them.
+A plain checkout takes one payment and is done. A Stellar token does have an approval (allowance), but an approval is
+only a total and an end date: whoever holds it can take everything at once. It has no amount per period, no schedule and
+no way to say "only to this merchant". Account contracts with spending policies can add such limits, for people who use
+one. Encore adds them for an ordinary Stellar account.
 
 | | Plain checkout | Encore |
 |---|---|---|
-| Second payment | The customer signs again | Collected when due, inside the approval |
-| Where the money waits | Often with the service | In the customer's own wallet |
-| Who can start a due charge | The service | Anyone, and only the merchant can be paid |
-| Matching a payment to an invoice | A memo the customer must not forget | The deposit address itself |
-| Cancelling | Ask the merchant | The customer signs one transaction |
+| Second payment | The customer comes back and signs again | Collected when due, inside the approval |
+| Limit | One payment at a time | An amount per period, a number of charges, one merchant |
+| Matching a payment to its invoice | A memo the customer must not forget | The deposit address itself |
+| Stopping | Nothing to stop | The customer cancels with one transaction, nobody has to agree |
 
 ## Live on testnet
 
@@ -92,15 +93,16 @@ saves screenshots in the system's temporary folder under `encore-shots`.
 
 ### Freighter and USDC
 
-Freighter works in place of a demo wallet when it is set to testnet. To pay in USDC, the paying and the receiving account
-each need a USDC trustline. The demo wallets have none, so the pages use XLM with them. Test USDC comes from
-https://faucet.circle.com (choose Stellar).
+Freighter can be picked in place of a demo wallet when it is set to testnet (see the limits below). To pay in USDC, the
+paying and the receiving account each need a USDC trustline. The demo wallets have none, so the pages use XLM with them.
+Test USDC comes from https://faucet.circle.com (choose Stellar).
 
 ### Tests
 
 ```sh
-cargo test          # contracts, needs Rust
-npm test            # server
+stellar contract build    # first, the mandate tests use the built till
+cargo test
+npm test                  # server, needs no Rust
 ```
 
 ### Rebuilding and deploying the contracts
@@ -127,17 +129,18 @@ scripts/            demo.mjs, the end to end run, and walk.mjs, the same in a br
 ```
 
 **The mandate.** `create` records payer, payee, token, cap and period, and in the same signature sets the payer's token
-allowance to the contract for `cap x periods`. A sign-up whose first charge cannot be paid is refused as a whole. Each mandate tracks how much of that allowance it reserved, so two
-mandates of one payer cannot spend each other's approval. `charge` (subscriptions) is open to anyone, pays exactly the
-cap, at most once per period, and only to the payee. `draw` (budgets) needs the payee's signature and keeps the total
-inside the period under the cap.
+allowance to the contract for `cap x periods`. A sign-up whose first charge cannot be paid is refused as a whole. Each
+mandate tracks how much of that allowance it reserved, so two mandates of one payer cannot spend each other's approval.
+`charge` (subscriptions) is open to anyone, pays exactly the cap, at most once per period, and only to the payee. `draw`
+(budgets) needs the payee's signature and keeps the total inside the period under the cap.
 
 **No back billing.** If a charge cannot be collected it is recorded as a miss and the due date moves on. If nobody
 triggers a charge for several periods, one charge is collected, not several.
 
 **The keeper** is a convenience, not an authority. Its key can only call functions that are open to everyone, so a
 stolen keeper key can pay fees and nothing else. It stops retrying a subscription after three misses in a row, and a
-renewal starts it again.
+renewal starts it again. Every running copy of Encore on testnet follows the same contract, so a due charge may be
+collected by another copy's keeper. That is the point: anyone can trigger it, and the money goes to the same place.
 
 **The server keeps no accounts and no database of record.** Payment links carry their own terms. Mandates are read from
 the contract. Invoice payments are read from token transfer events. The server keeps a small cache file because the
@@ -151,16 +154,20 @@ the server relays it. The server never sees a user key.
 Said plainly, because a judge should not have to find these:
 
 - **Testnet only.** The contracts are unaudited and have not been deployed to mainnet.
-- **Renewal at least every 180 days or so.** Stellar caps how far ahead a token approval can run (about 180 days), so a
-  subscription is approved for a number of charges and renewed by the customer when they run out. A monthly subscription
-  approved for 12 charges still needs a renewal after about six. Encore shows "Needs renewal" on both sides. An account contract with a spending policy would remove this, and is the next step.
+- **Renewal at least every 170 days.** Stellar caps how far ahead a token approval can run (about 173 days), so a
+  subscription is approved for a number of charges and renewed by the customer when they run out. The pages only offer
+  counts that fit in 170 days: a monthly plan is approved for 5 charges at most, and yearly plans are not offered. Encore
+  shows "Needs renewal" on both sides. An account contract with a spending policy would remove this, and is the next
+  step.
 - **Invoice history is one week deep.** Invoice payments are read from events, and the public RPC keeps about seven
   days. Older payments stay in the server's cache file but cannot be rebuilt from the RPC alone.
-- **Wallet support for invoice addresses.** Paying an invoice from the page works with the demo wallet and Freighter.
+- **Wallet support for invoice addresses.** Paying an invoice from the page works with the demo wallets.
   Paying by scanning the QR code needs a wallet that can send to a W (muxed contract) address, which is new in
   Protocol 30, and most mobile wallets cannot yet.
 - **Budgets are per payee.** A budget limits what one payee can draw. It is not a general agent wallet with a list of
   approved merchants, and it does not speak x402 or MPP.
+- **Freighter is connected but not yet tested end to end.** The pages call its published API. The runs behind this README
+  used the demo wallets.
 - **No refunds flow, no proration, no price changes.** A merchant refunds with a normal transfer. A new price is a new
   mandate.
 - **Labels on links are not checked.** Anyone can write a link with any name on it. The pay page says so and shows the

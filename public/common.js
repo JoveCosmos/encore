@@ -325,7 +325,7 @@ async function start(current, main, redraw) {
   const trouble = el('p', { className: 'notice', role: 'alert', hidden: true, style: 'margin-top:20px' });
   $('main').prepend(trouble);
   // Until the server has read the chain once, an empty list means nothing.
-  const reading = el('p', { className: 'notice good', role: 'status', hidden: true, style: 'margin-top:20px',
+  const reading = el('p', { className: 'notice', role: 'status', hidden: true, style: 'margin-top:20px',
     textContent: 'Reading the chain. This server has just started, so lists and numbers may be missing for a moment.' });
   $('main').prepend(reading);
   let synced = false;
