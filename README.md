@@ -100,9 +100,8 @@ Test USDC comes from https://faucet.circle.com (choose Stellar).
 ### Tests
 
 ```sh
-stellar contract build    # first, the mandate tests use the built till
-cargo test
-npm test                  # server, needs no Rust
+npm test      # server, needs no Rust
+cargo test    # contracts, works on a clean clone, the built till is included for it
 ```
 
 ### Rebuilding and deploying the contracts
