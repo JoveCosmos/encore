@@ -33,12 +33,27 @@ const ERRORS = {
   8: 'The approved amount is used up. The payer needs to renew.',
   9: 'This merchant already has a till.',
 };
+// The token contract numbers its errors too, and they reach us through ours.
+const TOKEN_ERRORS = {
+  6: 'The account does not exist on the network yet. Fund it first.',
+  9: 'The payer no longer approves this much on the token. The payer needs to renew.',
+  10: 'The balance does not cover this.',
+  11: 'The issuer has frozen this account for the token.',
+  13: 'The payer or the receiver has no trustline for this token.',
+};
+/** Numbers both contracts use, and the one method where the number is ours. */
+const OURS_ONLY_IN = { 6: 'cancel', 9: 'open_till' };
+
+const CONTRACT_ERROR = /Error\(Contract, #(\d+)\)/;
+/** True when a contract said no, as opposed to the network failing. */
+export const saidNo = (error) => CONTRACT_ERROR.test(String(error?.message));
 
 /** Turn a host error into a sentence a person can act on. */
 export function explain(error) {
   const text = String(error?.message || error);
-  const code = text.match(/Error\(Contract, #(\d+)\)/);
-  if (code && ERRORS[code[1]]) return ERRORS[code[1]];
+  const code = text.match(CONTRACT_ERROR)?.[1];
+  const ours = ERRORS[code] && (!OURS_ONLY_IN[code] || OURS_ONLY_IN[code] === error?.method);
+  if (code && (ours || TOKEN_ERRORS[code])) return ours ? ERRORS[code] : TOKEN_ERRORS[code];
   if (/trustline/i.test(text)) return 'The account has no trustline for this token.';
   if (/balance is not sufficient|resulting balance/i.test(text)) return 'The balance does not cover this.';
   if (PASSING.test(text)) return 'The Stellar RPC is busy. Try again in a moment.';
@@ -82,7 +97,8 @@ export async function read(contractId, method, args = [], since = 0) {
 /** Build a transaction for `source` to sign. Simulation fills in fees and footprint. */
 export async function build(source, contractId, method, args) {
   const account = await patiently(() => rpc.getAccount(source));
-  const prepared = await patiently(() => rpc.prepareTransaction(draft(account, contractId, method, args)));
+  const prepared = await patiently(() => rpc.prepareTransaction(draft(account, contractId, method, args)))
+    .catch((e) => { throw Object.assign(e, { method }); });
   return prepared.toXDR();
 }
 
