@@ -2,7 +2,7 @@
 import * as S from '@stellar/stellar-sdk';
 import { config } from './config.mjs';
 
-export const rpc = new S.rpc.Server(config.rpc);
+export const rpc = new S.rpc.Server(config.rpc, { allowHttp: config.rpc.startsWith('http://') });
 
 /** A request that is wrong, as opposed to one that went wrong. */
 export class Refused extends Error {}

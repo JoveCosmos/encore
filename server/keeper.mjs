@@ -60,7 +60,7 @@ async function charges() {
       log(`mandate ${m.id}: ${result ? 'charged' : 'missed, payer cannot cover it'} (${hash})`);
     } catch (e) {
       // "Not due yet" just means the ledger clock is behind ours. Next round.
-      if (!/#4\b/.test(String(e.message))) log(`mandate ${m.id}: ${explain(e)}`);
+      if (!/#4\b/.test(String(e.message))) log(`mandate ${m.id}: ${e.again ? 'the charge failed on chain, most likely another keeper was first' : explain(e)}`);
     }
     await refreshMandate(m.id).catch(() => {});
   }
