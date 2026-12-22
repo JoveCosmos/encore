@@ -4,20 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Merchant, Encore</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <main class="wrap">
+  <p class="soft gap" id="loading" role="status">Loading...</p>
+  <noscript><p class="notice gap">Encore needs JavaScript to talk to your wallet and the network.</p></noscript>
   <section class="gap stack" id="signedOut" hidden>
-    <h2>Take payments on Stellar</h2>
-    <p class="soft">Connect the wallet you want to be paid into. There is no account to create: your address is your merchant identity, and everything you see here is read from the chain.</p>
+    <h1 class="page">Take payments on Stellar</h1>
+    <p class="soft">Connect the wallet you want to be paid into. There is no account to create. Your address is your merchant identity, and what you see here is read from the network. No wallet yet? Pick Demo wallet 1.</p>
     <button class="primary" onclick="chooseWallet()">Connect wallet</button>
   </section>
 
   <div id="signedIn" hidden>
+    <h1 class="page gap">Merchant</h1>
     <section class="gap stack">
       <h2>Subscription link</h2>
-      <p class="soft">Share this link. The customer approves the recurring charge once and the first one is taken right away.</p>
+      <p class="soft">Make a link and send it to your customer. They approve the recurring charge once, and the first one is taken right away.</p>
       <form class="fields" id="subForm">
         <label><span>Amount per period</span><input name="amount" inputmode="decimal" placeholder="9.99" required></label>
         <label><span>Token</span><select name="token"></select></label>
@@ -25,7 +29,7 @@
         <label><span>What it is for</span><input name="label" maxlength="60" placeholder="Pro plan"></label>
         <button class="primary">Make link</button>
       </form>
-      <p class="notice good" id="subLink" hidden></p>
+      <div class="notice good" id="subLink" role="status" hidden></div>
     </section>
 
     <section class="gap stack">
@@ -38,7 +42,7 @@
         <label><span>What it is for</span><input name="label" maxlength="60" placeholder="Order 118"></label>
         <button class="primary">Make link</button>
       </form>
-      <p class="notice good" id="invLink" hidden></p>
+      <div class="notice good" id="invLink" role="status" hidden></div>
     </section>
 
     <section class="gap stack">
@@ -48,7 +52,7 @@
 
     <section class="gap stack">
       <h2>Budgets granted to you</h2>
-      <p class="soft">A payer lets you draw any amounts up to a cap per period. This is also how an AI agent's spending toward you is limited.</p>
+      <p class="soft">A payer lets you draw any amounts up to a cap per period. A payer grants one in My payments, using your address.</p>
       <div class="scroll"><table id="budgets"></table></div>
     </section>
 
@@ -63,12 +67,17 @@
 <script src="/vendor/freighter.js"></script>
 <script src="/common.js"></script>
 <script>
-function linkBox(box, url) {
+async function linkBox(box, url, token) {
   box.hidden = false;
   box.replaceChildren(
-    el('span', { className: 'mono', textContent: url }), ' ',
-    el('button', { className: 'small', textContent: 'Copy', onclick: () => navigator.clipboard.writeText(url).then(() => toast('Link copied')) }), ' ',
-    el('a', { href: url, textContent: 'Open', target: '_blank', rel: 'noopener' }));
+    el('p', {}, el('b', { textContent: 'Your link is ready. Send it to the customer.' })),
+    el('p', { className: 'mono', textContent: url, style: 'margin:6px 0 10px' }),
+    el('p', { className: 'row' },
+      el('a', { className: 'button small', href: url, textContent: 'Open the link', target: '_blank', rel: 'noopener' }),
+      el('button', { type: 'button', className: 'small', textContent: 'Copy the link', onclick: () => copy(url, 'Link copied') })));
+  if (config.network === 'testnet') box.append(el('p', { className: 'soft', style: 'margin-top:10px', textContent: 'To try it yourself, open it and pay with the other demo wallet.' }));
+  const { balance } = await api(`/api/balance?address=${wallet.address}&token=${token.id}`).catch(() => ({}));
+  if (balance === null) box.append(el('p', { style: 'margin-top:10px', textContent: `Your wallet cannot receive ${token.code} yet. Add a ${token.code} trustline in your wallet before you send this link.` }));
 }
 const payUrl = (params) => `${location.origin}/pay?${new URLSearchParams(params)}`;
 
@@ -78,6 +87,7 @@ function table(node, head, rows, emptyText) {
   node.append(el('thead', {}, el('tr', {}, ...head.map((h) => el('th', { textContent: h.replace(/^>/, ''), className: h.startsWith('>') ? 'r' : '' })))));
   node.append(el('tbody', {}, ...rows.map((cells) => el('tr', {}, ...cells.map((c, i) => {
     const td = el('td', { className: head[i].startsWith('>') ? 'r num' : '' });
+    td.dataset.label = head[i].replace(/^>/, '');
     td.append(c);
     return td;
   })))));
@@ -87,9 +97,10 @@ async function draw() {
   const me = wallet.address;
   $('#signedOut').hidden = Boolean(me);
   $('#signedIn').hidden = !me;
-  if (!me) return;
+  if (!me) return changed(null);
 
   const [mandates, till] = await Promise.all([api(`/api/mandates?payee=${me}`), api(`/api/till?merchant=${me}`)]);
+  if (!changed([me, mandates, till, mandates.map((m) => [nextCharge(m), spentNow(m)])])) return;
 
   $('#tillLine').textContent = till.till
     ? 'Each link gets its own deposit address on your till, so a payment is matched to its invoice with no memo.'
@@ -98,50 +109,49 @@ async function draw() {
   $('#invForm').hidden = !till.till;
 
   const cancel = (m) => el('button', { className: 'small', textContent: 'Cancel', onclick: async (ev) => {
-    if (await act('cancel', { id: m.id, by: me }, ev.target)) { toast('Cancelled'); draw(); }
+    if (await act('cancel', { id: m.id, by: me }, ev.target)) { toast('Cancelled. No more charges will be taken.'); draw(); }
   } });
   table($('#subs'), ['Customer', '>Amount', 'Charged', 'Next charge', '>Charges', '>Collected', 'Status', ''],
     mandates.filter((m) => m.fixed).map((m) => [
-      el('span', { className: 'mono', textContent: short(m.payer), title: m.payer }), money(m.cap, m.token), every(m.period),
-      m.active ? when(m.mark) : '', String(m.pulls), money(m.total, m.token), mark(mandateStatus(m)), m.active ? cancel(m) : '',
-    ]), 'No subscribers yet. Share a subscription link to get your first.');
+      who(m.payer), money(m.cap, m.token), every(m.period).replace('every', 'Every'),
+      nextCharge(m), String(m.pulls), money(m.total, m.token), mark(mandateStatus(m)), m.active ? cancel(m) : '',
+    ]), 'No subscribers yet. They appear here as soon as someone subscribes through your link.');
 
   table($('#budgets'), ['Payer', '>Cap', 'Per', '>Used this period', '>Drawn in total', 'Status', 'Draw'],
     mandates.filter((m) => !m.fixed).map((m) => {
-      const input = el('input', { placeholder: 'amount', inputMode: 'decimal', style: 'width:7em' });
+      const input = el('input', { placeholder: '0.00', inputMode: 'decimal', style: 'width:7em', ariaLabel: `Amount to draw from budget ${m.id}, in ${tokenById(m.token).code}` });
       const go = el('button', { className: 'small', textContent: 'Draw', onclick: async () => {
         try {
           const amount = toUnits(input.value, tokenById(m.token).decimals);
-          if (await act('draw', { id: m.id, amount }, go)) { toast('Drawn'); draw(); }
+          if (await act('draw', { id: m.id, amount }, go)) { toast('Drawn. The money is in your wallet.'); draw(); }
         } catch (e) { toast(e.message, true); }
       } });
-      return [el('span', { className: 'mono', textContent: short(m.payer), title: m.payer }), money(m.cap, m.token), every(m.period).replace('every ', ''),
-        money(m.spent, m.token), money(m.total, m.token), mark(mandateStatus(m)),
+      return [who(m.payer), money(m.cap, m.token), every(m.period).replace('every ', ''),
+        money(spentNow(m), m.token), money(m.total, m.token), mark(mandateStatus(m)),
         m.active ? el('span', { style: 'display:flex;gap:6px' }, input, go) : ''];
-    }), 'Nobody has granted you a budget yet.');
+    }), 'No budgets yet. A payer grants one to your address in My payments.');
 
   table($('#payments'), ['When', 'Invoice', '>Amount', 'From', 'Transaction'],
-    till.payments.map((p) => [when(p.at), p.invoice || 'none', money(p.amount, p.token),
-      el('span', { className: 'mono', textContent: short(p.from), title: p.from }),
-      el('span', { className: 'mono soft', textContent: p.tx.slice(0, 12), title: p.tx })]),
-    till.till ? 'No invoice payments in the last week.' : 'Open your till to take one-off payments.');
+    till.payments.map((p) => [when(p.at), p.invoice || 'No number', money(p.amount, p.token),
+      who(p.from), txLink(p.tx)]),
+    till.till ? 'No invoice payments yet. They appear here a few seconds after a customer pays.' : 'Open your till to take one-off payments.');
 }
 
 start('/merchant', async () => {
   for (const select of document.querySelectorAll('select[name=token]')) {
     select.replaceChildren(...config.tokens.map((t) => el('option', { value: t.code, textContent: t.code })));
   }
-  const periods = config.network === 'testnet' ? [[60, 'Every minute (test)'], ...PERIODS.slice(2).map(([s, n]) => [s, 'Every ' + n])] : PERIODS.slice(2).map(([s, n]) => [s, 'Every ' + n]);
-  $('#subForm select[name=period]').replaceChildren(...periods.map(([s, n]) => el('option', { value: s, textContent: n, selected: s === 2592000 })));
+  const periods = config.network === 'testnet' ? [[60, 'Every minute'], ...PERIODS.slice(2).map(([s, n]) => [s, 'Every ' + n])] : PERIODS.slice(2).map(([s, n]) => [s, 'Every ' + n]);
+  $('#subForm select[name=period]').replaceChildren(...periods.map(([s, n]) => el('option', { value: s, textContent: n, defaultSelected: s === (config.network === 'testnet' ? 60 : 2592000) })));
   await draw();
-});
+}, draw);
 
 $('#subForm').onsubmit = (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
     toUnits(f.get('amount'), tokenByCode(f.get('token')).decimals);
-    linkBox($('#subLink'), payUrl({ to: wallet.address, token: f.get('token'), amount: f.get('amount').trim(), every: f.get('period'), label: f.get('label') }));
+    linkBox($('#subLink'), payUrl({ to: wallet.address, token: f.get('token'), amount: f.get('amount').trim(), every: f.get('period'), label: f.get('label').trim() }), tokenByCode(f.get('token')));
   } catch (e) { toast(e.message, true); }
 };
 $('#invForm').onsubmit = (ev) => {
@@ -151,13 +161,13 @@ $('#invForm').onsubmit = (ev) => {
     toUnits(f.get('amount'), tokenByCode(f.get('token')).decimals);
     // A random invoice number, so links cannot be guessed from one another.
     const number = 100000000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000000);
-    linkBox($('#invLink'), payUrl({ to: wallet.address, token: f.get('token'), amount: f.get('amount').trim(), invoice: number.toString(), label: f.get('label') }));
+    linkBox($('#invLink'), payUrl({ to: wallet.address, token: f.get('token'), amount: f.get('amount').trim(), invoice: number.toString(), label: f.get('label').trim() }), tokenByCode(f.get('token')));
   } catch (e) { toast(e.message, true); }
 };
 $('#openTill').onclick = async (ev) => {
-  if (await act('open_till', { merchant: wallet.address }, ev.target)) { toast('Your till is open'); draw(); }
+  if (await act('open_till', { merchant: wallet.address }, ev.target)) { toast('Your till is open. You can make invoice links now.'); draw(); }
 };
-setInterval(() => draw().catch(() => {}), 8000);
+wallet.onChange(() => { $('#subLink').hidden = $('#invLink').hidden = true; });
 </script>
 </body>
 </html>

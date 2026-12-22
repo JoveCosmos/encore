@@ -10,10 +10,26 @@ const el = (tag, props = {}, ...children) => {
 };
 
 async function api(path, body) {
-  const res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined);
+  const res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined)
+    .catch(() => { throw new Error('The Encore server cannot be reached. Check that it is running, then try again.'); });
   const data = await res.json().catch(() => ({ error: `the server answered ${res.status}` }));
-  if (!res.ok) throw new Error(data.error || `the server answered ${res.status}`);
+  if (!res.ok) throw new Error(plainly(data.error || `the server answered ${res.status}`));
   return data;
+}
+
+// Errors from the network and from wallets, as a sentence a person can act on.
+const SAYINGS = [
+  [/processing limit|timeout|timed out|ended as NOT_FOUND|429|503|fetch failed/i, 'The Stellar testnet is slow to answer. Wait a moment and try again.'],
+  [/TRY_AGAIN_LATER|bad_?seq|txBadSeq/i, 'Another transaction from this wallet is still being sent. Wait a few seconds and try again.'],
+  [/declined|rejected|denied/i, 'You declined it in your wallet. Nothing was sent.'],
+  [/ended as FAILED/i, 'The network refused this payment. Nothing was taken. Check the balance and try again.'],
+  [/HostError|refused the transaction|Error\(/i, 'The network refused this. Nothing was taken. Check the amount and the balance, then try again.'],
+];
+function plainly(text) {
+  const known = SAYINGS.find(([pattern]) => pattern.test(text));
+  if (known) return known[1];
+  const line = String(text).slice(0, 200);
+  return line.charAt(0).toUpperCase() + line.slice(1) + (/[.!?]$/.test(line) ? '' : '.');
 }
 
 let config;
@@ -23,9 +39,11 @@ const tokenByCode = (code) => config.tokens.find((t) => t.code === code);
 // Amounts travel as whole base units in strings. These two convert for people.
 function toUnits(text, decimals) {
   const m = String(text).trim().match(/^(\d+)(?:\.(\d+))?$/);
-  if (!m || (m[2] || '').length > decimals) throw new Error('Enter an amount like 12.50');
+  if (!m) throw new Error('Enter an amount like 12.50, with a point and no commas.');
+  if ((m[2] || '').length > decimals) throw new Error(`Use at most ${decimals} digits after the point.`);
+  if (m[1].length > 15) throw new Error('That amount is too large.');
   const units = BigInt(m[1] + (m[2] || '').padEnd(decimals, '0'));
-  if (units <= 0n) throw new Error('The amount must be more than zero');
+  if (units <= 0n) throw new Error('The amount must be more than zero.');
   return units.toString();
 }
 function fromUnits(units, decimals) {
@@ -57,37 +75,68 @@ function every(seconds) {
 }
 function when(unixOrIso) {
   const d = typeof unixOrIso === 'string' && unixOrIso.includes('T') ? new Date(unixOrIso) : new Date(Number(unixOrIso) * 1000);
-  return d.toLocaleString(undefined, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+  if (Number.isNaN(d.getTime())) return '';
+  const year = d.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
+  return d.toLocaleString(undefined, { ...year, month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+/** Links to a public explorer, so nothing here has to be taken on trust. */
+const explorer = (kind, id) => `https://stellar.expert/explorer/${config.network === 'testnet' ? 'testnet' : 'public'}/${kind}/${encodeURIComponent(id)}`;
+const txLink = (hash, text = hash.slice(0, 10)) => el('a', { className: 'mono soft', href: explorer('tx', hash), textContent: text, title: `See transaction ${hash} on stellar.expert`, target: '_blank', rel: 'noopener' });
+
+async function copy(text, said) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(said);
+  } catch { toast('This browser does not let the page copy. Select the text and copy it by hand.', true); }
 }
 
-function toast(text, bad = false) {
+function toast(text, bad = false, ms = bad ? 9000 : 4500) {
   let t = $('#toast');
-  if (!t) document.body.append((t = el('div', { id: 'toast', role: 'status' })));
+  if (!t) document.body.append((t = el('div', { id: 'toast' })));
+  t.setAttribute('role', bad ? 'alert' : 'status');
   t.textContent = text;
   t.className = bad ? 'show bad' : 'show';
   clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => (t.className = ''), bad ? 9000 : 4500);
+  toast.timer = setTimeout(() => (t.className = ''), ms);
 }
 
+/** An approval that is used up comes first: only the payer can fix that, by renewing. */
 function mandateStatus(m) {
   if (!m.active) return ['off', 'Cancelled'];
+  const left = BigInt(m.reserved);
+  if (m.fixed ? left < BigInt(m.cap) : left === 0n) return ['warn', 'Needs renewal'];
   if (m.misses > 0) return ['bad', `Past due, ${m.misses} missed`];
-  if (BigInt(m.reserved) < BigInt(m.cap)) return ['warn', 'Needs renewal'];
   return ['ok', 'Active'];
 }
+const now = () => Math.floor(Date.now() / 1000);
+function nextCharge(m) {
+  if (!m.active) return 'None, cancelled';
+  if (BigInt(m.reserved) < BigInt(m.cap)) return 'None until renewed';
+  return Number(m.mark) <= now() ? 'Due now' : when(m.mark);
+}
+/** The contract resets the used amount at the next draw, so an ended period reads as unused. */
+const spentNow = (m) => (now() >= Number(m.mark) + Number(m.period) ? '0' : m.spent);
 const mark = ([kind, text]) => el('span', { className: `mark ${kind}`, textContent: text });
 
 // ---- Wallet ---------------------------------------------------------------
 
+// The choice belongs to the tab first, so one browser can hold the merchant in
+// one tab and the customer in another.
+const DEMO = { demo: 'encore.demoKey', demo2: 'encore.demoKey2' };
+const NAMES = { demo: 'Demo wallet 1', demo2: 'Demo wallet 2', freighter: 'Freighter' };
+
+/** An address, shortened, linked to the explorer. */
+const who = (address) => el('a', { className: 'mono', href: explorer(address.startsWith('C') ? 'contract' : 'account', address), textContent: short(address), title: address, target: '_blank', rel: 'noopener' });
+
 const wallet = {
-  kind: localStorage.getItem('encore.wallet') || null,
+  kind: sessionStorage.getItem('encore.wallet') || localStorage.getItem('encore.wallet') || null,
   address: null,
   listeners: [],
   onChange(fn) { this.listeners.push(fn); },
 
   async restore() {
     try {
-      if (this.kind === 'demo') this.address = demoKey().publicKey();
+      if (DEMO[this.kind]) this.address = demoKey(this.kind).publicKey();
       if (this.kind === 'freighter') {
         const r = await window.freighterApi.getAddress();
         this.address = r.address || null;
@@ -97,13 +146,14 @@ const wallet = {
   },
 
   async connect(kind) {
-    if (kind === 'demo') {
-      const key = demoKey(true);
+    if (DEMO[kind]) {
+      const key = demoKey(kind, true);
       const funded = await api(`/api/balance?address=${key.publicKey()}&token=${tokenByCode('XLM').id}`);
       if (funded.balance === null || funded.balance === '0') {
-        toast('Funding your demo wallet from the testnet faucet...');
-        const res = await fetch(`${config.friendbot}?addr=${key.publicKey()}`);
+        toast('Making your demo wallet and funding it from the testnet faucet. This takes a few seconds...', false, 60000);
+        const res = await fetch(`${config.friendbot}?addr=${key.publicKey()}`).catch(() => ({ ok: false }));
         if (!res.ok) throw new Error('The testnet faucet did not answer. Try again in a moment.');
+        toast('Your demo wallet is ready, with test XLM from the faucet.');
       }
       this.address = key.publicKey();
     } else {
@@ -111,39 +161,43 @@ const wallet = {
       const there = await fr.isConnected();
       if (!there.isConnected) throw new Error('Freighter is not installed in this browser.');
       const access = await fr.requestAccess();
-      if (access.error) throw new Error(access.error.message || String(access.error));
+      if (access.error) throw new Error(plainly(access.error.message || String(access.error)));
+      const net = await fr.getNetworkDetails();
+      if (net.networkPassphrase !== config.passphrase) throw new Error(`Freighter is on another network. Set it to ${config.network} and connect again.`);
       this.address = access.address;
     }
     this.kind = kind;
+    sessionStorage.setItem('encore.wallet', kind);
     localStorage.setItem('encore.wallet', kind);
     this.listeners.forEach((fn) => fn());
   },
 
   disconnect() {
     this.kind = this.address = null;
+    sessionStorage.removeItem('encore.wallet');
     localStorage.removeItem('encore.wallet');
     this.listeners.forEach((fn) => fn());
   },
 
   async sign(xdr) {
-    if (this.kind === 'demo') {
+    if (DEMO[this.kind]) {
       const tx = StellarSdk.TransactionBuilder.fromXDR(xdr, config.passphrase);
-      tx.sign(demoKey());
+      tx.sign(demoKey(this.kind));
       return tx.toXDR();
     }
     const r = await window.freighterApi.signTransaction(xdr, { networkPassphrase: config.passphrase, address: this.address });
-    if (r.error) throw new Error(r.error.message || String(r.error));
+    if (r.error) throw new Error(plainly(r.error.message || String(r.error)));
     return r.signedTxXdr;
   },
 };
 
-// The demo wallet is a throwaway testnet key kept in this browser, so the app
-// can be tried without installing anything. It is never offered off testnet.
-function demoKey(create = false) {
-  let secret = localStorage.getItem('encore.demoKey');
+// The demo wallets are throwaway testnet keys kept in this browser, so the app
+// can be tried without installing anything. They are never offered off testnet.
+function demoKey(kind, create = false) {
+  let secret = localStorage.getItem(DEMO[kind]);
   if (!secret && create) {
     secret = StellarSdk.Keypair.random().secret();
-    localStorage.setItem('encore.demoKey', secret);
+    localStorage.setItem(DEMO[kind], secret);
   }
   if (!secret) throw new Error('no demo wallet');
   return StellarSdk.Keypair.fromSecret(secret);
@@ -152,43 +206,59 @@ function demoKey(create = false) {
 function chooseWallet() {
   return new Promise((resolve) => {
     const dialog = el('dialog', {},
-      el('h2', { textContent: 'Connect a wallet' }),
+      el('h2', { id: 'walletTitle', textContent: 'Connect a wallet' }),
       el('p', { className: 'soft', textContent: 'Encore never holds your keys. Your wallet signs each action.', style: 'margin-top:8px' }));
-    const pick = (kind) => async () => {
-      dialog.close();
-      dialog.remove();
-      try { await wallet.connect(kind); } catch (e) { toast(e.message, true); }
-      resolve();
-    };
+    dialog.setAttribute('aria-labelledby', 'walletTitle');
+    let picked = null;
+    const choice = (kind, className, text, about) => dialog.append(el('button', { className: `choice ${className}`, onclick: () => { picked = kind; dialog.close(); } }, text,
+      el('small', { textContent: about })));
     if (config.network === 'testnet') {
-      dialog.append(el('button', { className: 'choice primary', onclick: pick('demo') }, 'Demo wallet',
-        el('small', { textContent: 'A throwaway testnet key made in this browser and funded by the faucet. Nothing to install.' })));
+      choice('demo', 'primary', NAMES.demo, 'A throwaway testnet key made in this browser and funded by the faucet. Nothing to install.');
+      choice('demo2', '', NAMES.demo2, 'A second one, so you can play the merchant in one tab and the customer in another.');
     }
-    dialog.append(el('button', { className: 'choice', onclick: pick('freighter') }, 'Freighter',
-      el('small', { textContent: 'The browser extension, set to ' + config.network + '.' })));
-    dialog.append(el('button', { className: 'choice small', textContent: 'Not now', onclick: () => { dialog.close(); dialog.remove(); resolve(); } }));
+    choice('freighter', '', NAMES.freighter, `The browser extension, set to ${config.network}.`);
+    dialog.append(el('button', { className: 'choice small', textContent: 'Not now', onclick: () => dialog.close() }));
+    // Escape closes a dialog too, so everything after the choice hangs on "close".
+    dialog.addEventListener('close', async () => {
+      dialog.remove();
+      if (picked) await connectTo(picked);
+      resolve();
+    });
     document.body.append(dialog);
     dialog.showModal();
   });
 }
+async function connectTo(kind) {
+  try { await wallet.connect(kind); } catch (e) { toast(plainly(e.message), true); }
+}
+
+/** True while an action runs. Pages do not redraw under it, so a button cannot be pressed twice. */
+let acting = false;
 
 /** Build the named action on the server, sign it in the wallet, send it. */
 async function act(action, args, button) {
   if (!wallet.address) {
     await chooseWallet();
-    if (!wallet.address) return null;
     return null; // the page redraws for the connected wallet; the person presses again
   }
+  if (acting) return null;
+  acting = true;
+  const text = button?.textContent;
+  const say = (t) => { if (button) button.textContent = t; };
   if (button) button.disabled = true;
   try {
+    say('Preparing...');
     const { xdr } = await api('/api/build', { action, ...args });
+    say(wallet.kind === 'freighter' ? 'Sign in Freighter...' : 'Signing...');
     const signed = await wallet.sign(xdr);
-    const done = await api('/api/submit', { xdr: signed });
-    return done;
+    say('Sending...');
+    return await api('/api/submit', { xdr: signed });
   } catch (e) {
-    toast(e.message, true);
+    toast(plainly(e.message), true);
     return null;
   } finally {
+    acting = false;
+    say(text);
     if (button) button.disabled = false;
   }
 }
@@ -203,7 +273,7 @@ function frame(current) {
     if (wallet.address) {
       bar.append(
         el('span', { className: 'mono', textContent: short(wallet.address), title: wallet.address }),
-        el('span', { className: 'net', textContent: wallet.kind === 'demo' ? 'demo wallet' : 'freighter' }),
+        el('span', { className: 'net', textContent: NAMES[wallet.kind] }),
         el('button', { className: 'small', textContent: 'Disconnect', onclick: () => wallet.disconnect() }));
     } else {
       bar.append(el('button', { className: 'small', textContent: 'Connect wallet', onclick: chooseWallet }));
@@ -221,14 +291,44 @@ function frame(current) {
     el('span', { className: 'net', textContent: config.network }),
     bar)));
   document.body.append(el('footer', {}, el('div', { className: 'wrap' },
-    el('p', {}, 'Contract ', el('span', { className: 'mono', textContent: config.mandate }), ' on Stellar ' + config.network + '. Encore holds no funds and no keys.'))));
+    el('p', {}, 'Contract ', el('a', { className: 'mono', href: explorer('contract', config.mandate), textContent: config.mandate, target: '_blank', rel: 'noopener' }), ' on Stellar ' + config.network + '. Encore holds no funds and no keys.'))));
 }
 
-/** Every page starts here. */
-async function start(current, main) {
-  config = await api('/api/config');
+/** Every page starts here: connect, draw, then draw again every few seconds. */
+async function start(current, main, redraw) {
+  try {
+    config = await api('/api/config');
+  } catch (e) {
+    $('#loading')?.remove();
+    $('main').prepend(el('p', { className: 'notice gap', role: 'alert', textContent: e.message }));
+    return;
+  }
   await wallet.restore();
+  $('#loading')?.remove();
   frame(current);
-  wallet.onChange(main);
-  await main();
+  // One slow answer must not leave an empty page: say so, and keep trying.
+  const trouble = el('p', { className: 'notice', role: 'alert', hidden: true, style: 'margin-top:20px' });
+  $('main').prepend(trouble);
+  const guarded = (fn) => async () => {
+    try {
+      await fn();
+      trouble.hidden = true;
+    } catch (e) {
+      trouble.textContent = plainly(e.message);
+      trouble.hidden = false;
+    }
+  };
+  wallet.onChange(guarded(redraw || main));
+  await guarded(main)();
+  // Do not redraw while an action runs or while someone is typing in a table.
+  const typing = () => [...document.querySelectorAll('table input')].some((i) => i.value || i === document.activeElement);
+  if (redraw) setInterval(() => { if (!acting && !typing()) guarded(redraw)(); }, 6000);
 }
+
+/** True when `data` differs from the last call, so an unchanged list keeps its place and its keyboard focus. */
+const changed = (data) => {
+  const text = JSON.stringify(data);
+  const differs = text !== changed.last;
+  changed.last = text;
+  return differs;
+};

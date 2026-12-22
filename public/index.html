@@ -5,29 +5,41 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Encore, subscriptions and checkout on Stellar</title>
 <meta name="description" content="Recurring payments, spending budgets and checkout for Stellar tokens. No accounts, no custody.">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <main class="wrap">
+  <noscript><p class="notice gap">Encore needs JavaScript to talk to your wallet and the network.</p></noscript>
   <section class="hero">
     <h1>Get paid again, without asking again.</h1>
-    <p class="lead">Encore brings subscriptions to Stellar. A customer approves a capped, recurring charge once. It is collected on time, from their own wallet, and they can cancel whenever they like. One-off invoices and spending budgets work the same way.</p>
+    <p class="lead">Subscriptions and invoices for merchants who bill in XLM or USDC on Stellar. A customer approves a recurring charge once. Each charge then comes from their own wallet when it is due, never more than they agreed, and they can cancel at any time.</p>
     <div class="actions">
       <a class="button primary" href="/merchant">Start as a merchant</a>
       <a class="button" href="/account">See my payments</a>
     </div>
   </section>
 
-  <section class="three">
+  <section class="card stack try">
+    <h2>Try it in two minutes</h2>
+    <p class="soft">Testnet only, with test money. No sign-up and nothing to install.</p>
+    <ol>
+      <li><b>Be the merchant.</b> Open <a href="/merchant">Merchant</a>, connect Demo wallet 1, and make a subscription link charged every minute.</li>
+      <li><b>Be the customer.</b> Open that link, switch to Demo wallet 2, and subscribe. The first charge is taken at once.</li>
+      <li><b>Wait a minute.</b> The next charge is collected without anyone pressing anything. Cancel it in <a href="/account">My payments</a>.</li>
+    </ol>
+  </section>
+
+  <section class="three gap">
     <div class="card"><h3>Subscriptions</h3><p class="soft">A fixed amount every period. Anyone can trigger a charge that is due, and the contract only ever pays the merchant, so the schedule needs no trusted server.</p></div>
-    <div class="card"><h3>Checkout</h3><p class="soft">Every invoice has its own deposit address. The customer sends a plain transfer from any wallet and the payment is matched with no memo to forget.</p></div>
-    <div class="card"><h3>Budgets</h3><p class="soft">Let a service or an AI agent draw what it needs, up to a cap per period that you set and can revoke. It never sees more than that.</p></div>
+    <div class="card"><h3>Checkout</h3><p class="soft">Every invoice has its own deposit address. The customer sends a plain transfer to it, and the payment is matched to the invoice with no memo to forget.</p></div>
+    <div class="card"><h3>Budgets</h3><p class="soft">Let a service or an AI agent draw what it needs, up to a cap per period that you set and can cancel. It can never take more than that.</p></div>
   </section>
 
   <section class="gap stack">
     <h2>Live on the network</h2>
     <div class="stats" id="stats"></div>
-    <p class="soft" id="collected"></p>
+    <p class="soft" id="collected" role="status">Reading the network...</p>
   </section>
 
   <section class="gap stack">
@@ -41,14 +53,15 @@
 <script>
 const LINES = {
   created: (e) => `${e.fixed ? 'Subscription' : 'Budget'} ${e.id} started, ${short(e.payer)} to ${short(e.payee)}`,
-  pulled: (e) => `Mandate ${e.id} collected ${amountOf(e)}`,
-  missed: (e) => `Mandate ${e.id} missed a charge`,
-  renewed: (e) => `Mandate ${e.id} renewed by the payer`,
-  cancelled: (e) => `Mandate ${e.id} cancelled by ${short(e.by)}`,
+  pulled: (e) => (nameOf(e).startsWith('Budget') ? `${nameOf(e)}, ${amountOf(e)} drawn by ${short(e.payee)}` : `${nameOf(e)}, ${amountOf(e)} charged`),
+  missed: (e) => `${nameOf(e)}, a charge was missed`,
+  renewed: (e) => `${nameOf(e)}, renewed by the payer`,
+  cancelled: (e) => `${nameOf(e)}, cancelled by the ${e.by === mandates[e.id]?.payer ? 'payer' : e.by === mandates[e.id]?.payee ? 'payee' : 'account ' + short(e.by)}`,
   till_opened: (e) => `Merchant ${short(e.merchant)} opened a till`,
   invoice_paid: (e) => `${e.invoice ? 'Invoice ' + e.invoice : 'A payment'} paid, ${money(e.amount, e.token)} to ${short(e.merchant)}`,
 };
 let mandates = {};
+const nameOf = (e) => (!mandates[e.id] ? 'Mandate' : mandates[e.id].fixed ? 'Subscription' : 'Budget') + ' ' + e.id;
 function amountOf(e) {
   const m = mandates[e.id];
   return m ? money(e.amount, m.token) : fromUnits(e.amount, 7);
@@ -58,20 +71,21 @@ async function draw() {
   const [s, all] = await Promise.all([api('/api/stats'), api('/api/mandates')]);
   mandates = Object.fromEntries(all.map((m) => [m.id, m]));
   const cells = [
-    [s.active, 'Active mandates'], [s.subscriptions, 'Subscriptions'], [s.budgets, 'Budgets'],
-    [s.charges, 'Charges collected'], [s.invoicesPaid, 'Invoices paid'], [s.tills, 'Merchant tills'],
+    [s.active, 'Active now'], [s.subscriptions, 'Subscriptions made'], [s.budgets, 'Budgets made'],
+    [s.charges, 'Charges and draws'], [s.invoicesPaid, 'Invoices paid'], [s.tills, 'Merchant tills'],
   ];
   $('#stats').replaceChildren(...cells.map(([n, label]) => el('div', {}, el('b', { className: 'num', textContent: n }), el('span', { textContent: label }))));
   const sums = Object.entries(s.collected).filter(([, v]) => v !== '0').map(([t, v]) => money(v, t));
-  $('#collected').textContent = sums.length ? `Collected through mandates so far: ${sums.join(' and ')}.` : 'Nothing collected yet. Be the first.';
-  const feed = s.feed.filter((e) => LINES[e.kind]).slice(0, 25);
+  $('#collected').textContent = !s.syncedAt ? 'Still reading the last week from the network. These numbers fill in when that is done.'
+    : sums.length ? `Paid to merchants through subscriptions and budgets so far: ${sums.join(' and ')}, in test money.` : 'Nothing collected yet.';
+  const feed = s.feed.filter((e) => LINES[e.kind]).sort((a, b) => b.ledger - a.ledger).slice(0, 12);
+  if (!changed(feed.map((e) => [e.tx, LINES[e.kind](e)]))) return;
   $('#feed').replaceChildren(...(feed.length ? feed.map((e) => el('li', {},
     el('time', { textContent: when(e.at) }),
     el('span', { className: 'what', textContent: LINES[e.kind](e) }),
-    el('span', { className: 'mono soft', textContent: e.tx.slice(0, 10), title: e.tx }))) : [el('li', { className: 'empty', textContent: 'No activity in the last week.' })]));
+    txLink(e.tx))) : [el('li', { className: 'empty', textContent: 'No activity in the last week.' })]));
 }
-start('/', async () => { await draw(); });
-setInterval(() => draw().catch(() => {}), 8000);
+start('/', draw, draw);
 </script>
 </body>
 </html>
