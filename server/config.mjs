@@ -10,8 +10,12 @@ export const config = {
   network: net,
   passphrase: d.passphrase,
   rpc: process.env.ENCORE_RPC || d.rpc,
+  // What the pages are told. A private RPC address may carry an access key.
+  publicRpc: d.rpc,
   friendbot: d.friendbot || null,
   mandate: process.env.ENCORE_MANDATE || d.mandate,
+  // The ledger the contract was deployed in. Nothing to read before it.
+  since: process.env.ENCORE_MANDATE ? 0 : d.since || 0,
   tokens: d.tokens,
   port: Number(process.env.ENCORE_PORT || 8930),
   host: process.env.ENCORE_HOST || '127.0.0.1',

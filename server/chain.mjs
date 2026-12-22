@@ -4,6 +4,24 @@ import { config } from './config.mjs';
 
 export const rpc = new S.rpc.Server(config.rpc);
 
+/** A request that is wrong, as opposed to one that went wrong. */
+export class Refused extends Error {}
+
+export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+// The public RPC sheds load with these. They pass, so reads are tried again.
+const PASSING = /-32001|processing limit|status code (429|50[234])|ECONN|ETIMEDOUT|EAI_AGAIN|socket hang up|timeout/i;
+export async function patiently(fn, tries = 4) {
+  for (let i = 1; ; i++) {
+    try {
+      return await fn();
+    } catch (e) {
+      if (i >= tries || !PASSING.test(`${e?.code} ${e?.message}`)) throw e;
+      await sleep(500 * 2 ** i);
+    }
+  }
+}
+
 const ERRORS = {
   1: 'No such mandate.',
   2: 'These terms are not valid.',
@@ -23,6 +41,7 @@ export function explain(error) {
   if (code && ERRORS[code[1]]) return ERRORS[code[1]];
   if (/trustline/i.test(text)) return 'The account has no trustline for this token.';
   if (/balance is not sufficient|resulting balance/i.test(text)) return 'The balance does not cover this.';
+  if (PASSING.test(text)) return 'The Stellar RPC is busy. Try again in a moment.';
   if (/Account not found/i.test(text)) return 'This account does not exist on the network yet. Fund it first.';
   return text.split('\n')[0].slice(0, 300);
 }
@@ -42,28 +61,62 @@ function draft(account, contractId, method, args) {
     .build();
 }
 
-/** Call a read-only contract function by simulation. Costs nothing, needs no key. */
-export async function read(contractId, method, args = []) {
+/**
+ * Call a read-only contract function by simulation. Costs nothing, needs no key.
+ * `since` asks for an answer at least as new as that ledger: the public RPC is
+ * several nodes, and the one that answers may be a little behind.
+ */
+export async function read(contractId, method, args = [], since = 0) {
   // Any well formed account works as the source of a simulation.
   const anyone = new S.Account(S.Keypair.random().publicKey(), '0');
-  const sim = await rpc.simulateTransaction(draft(anyone, contractId, method, args));
-  if (sim.error) throw new Error(sim.error);
-  return S.scValToNative(sim.result.retval);
+  for (let i = 0; i < 6; i++) {
+    const sim = await patiently(() => rpc.simulateTransaction(draft(anyone, contractId, method, args)));
+    if (sim.latestLedger < since) { await sleep(1000); continue; }
+    // The contract said no, as opposed to the RPC not answering.
+    if (sim.error) throw Object.assign(new Error(sim.error), { fromContract: true });
+    return S.scValToNative(sim.result.retval);
+  }
+  throw new Error('The Stellar RPC is behind. Try again in a moment.');
 }
 
 /** Build a transaction for `source` to sign. Simulation fills in fees and footprint. */
 export async function build(source, contractId, method, args) {
-  const account = await rpc.getAccount(source);
-  const prepared = await rpc.prepareTransaction(draft(account, contractId, method, args));
+  const account = await patiently(() => rpc.getAccount(source));
+  const prepared = await patiently(() => rpc.prepareTransaction(draft(account, contractId, method, args)));
   return prepared.toXDR();
+}
+
+function refusal(result) {
+  let code = '';
+  try { code = result.result().switch().name; } catch {}
+  return {
+    txBadSeq: 'The account sent another transaction in the meantime. Try again.',
+    txTooLate: 'The transaction was signed too late. Try again.',
+    txBadAuth: 'The transaction is not signed by the right account.',
+    txBadAuthExtra: 'The transaction is not signed by the right account.',
+    txInsufficientBalance: 'The account has too little XLM for the network fee.',
+    txNoAccount: 'This account does not exist on the network yet. Fund it first.',
+  }[code] || `The network refused the transaction${code ? ` (${code})` : ''}.`;
 }
 
 /** Send a signed transaction and wait for the network's verdict. */
 export async function submit(signedXdr) {
-  const tx = S.TransactionBuilder.fromXDR(signedXdr, config.passphrase);
-  const sent = await rpc.sendTransaction(tx);
-  if (sent.status === 'ERROR') throw new Error(`the network refused the transaction (${JSON.stringify(sent.errorResult ?? sent.status)})`);
-  const done = await rpc.pollTransaction(sent.hash, { attempts: 40 });
+  let tx;
+  try {
+    tx = S.TransactionBuilder.fromXDR(signedXdr, config.passphrase);
+  } catch {
+    throw new Refused('this is not a Stellar transaction');
+  }
+  // Sending the same signed transaction twice is safe: it can only run once.
+  let sent = await patiently(() => rpc.sendTransaction(tx));
+  for (let i = 0; i < 5 && sent.status === 'TRY_AGAIN_LATER'; i++) {
+    await sleep(3000);
+    sent = await patiently(() => rpc.sendTransaction(tx));
+  }
+  if (sent.status === 'TRY_AGAIN_LATER') throw new Error('The network is busy and did not take the transaction. Try again in a moment.');
+  if (sent.status === 'ERROR') throw new Error(refusal(sent.errorResult));
+  const done = await patiently(() => rpc.pollTransaction(sent.hash, { attempts: 40 }));
+  if (done.status === 'NOT_FOUND') throw new Error(`Transaction ${sent.hash} is sent but not confirmed yet. Look for it before you try again.`);
   if (done.status !== 'SUCCESS') throw new Error(`transaction ${sent.hash} ended as ${done.status}`);
   return { hash: sent.hash, result: done.returnValue ? S.scValToNative(done.returnValue) : null };
 }

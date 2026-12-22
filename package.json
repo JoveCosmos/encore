@@ -12,7 +12,7 @@
     "start": "node server/main.mjs",
     "demo": "node scripts/demo.mjs",
     "walk": "node scripts/walk.mjs",
-    "test": "node --test server/"
+    "test": "node --test server/*.test.mjs"
   },
   "dependencies": {
     "@stellar/freighter-api": "^6.0.2",

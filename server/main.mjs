@@ -2,11 +2,11 @@
 // follows the chain, and runs the keeper. It holds no user funds and no user keys.
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
-import { join, normalize, extname } from 'node:path';
+import { join, normalize, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.mjs';
-import { rpc, read, build, submit, arg, explain, isAccount, isContract, isParty } from './chain.mjs';
-import { state, sync, stats } from './indexer.mjs';
+import { rpc, read, build, submit, arg, explain, patiently, isAccount, isContract, isParty, Refused } from './chain.mjs';
+import { state, sync, stats, findTill, withRenewal } from './indexer.mjs';
 import { startKeeper, keeperAddress } from './keeper.mjs';
 import { invoiceAddress } from './muxed.mjs';
 
@@ -20,11 +20,11 @@ const VENDOR = {
 const PAGES = { '/': 'index.html', '/merchant': 'merchant.html', '/pay': 'pay.html', '/account': 'account.html' };
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
 
-class Refused extends Error {}
 const need = (ok, message) => { if (!ok) throw new Refused(message); };
 const amount = (v, what) => { need(/^[1-9]\d{0,30}$/.test(String(v)), `${what} must be a positive whole number of base units`); return String(v); };
 const whole = (v, what, max) => { const n = Number(v); need(Number.isInteger(n) && n > 0 && n <= max, `${what} must be between 1 and ${max}`); return n; };
 const token = (v) => { need(config.tokens.some((t) => t.id === v), 'unknown token'); return v; };
+const invoiceNumber = (v) => { need(/^\d{1,20}$/.test(String(v)) && BigInt(v) < 2n ** 64n, 'bad invoice number'); return BigInt(v).toString(); };
 const mandateId = (v) => { need(/^[1-9]\d{0,18}$/.test(String(v)), 'bad mandate id'); return String(v); };
 
 // What each action is, as a contract call. The wallet signs exactly this.
@@ -37,7 +37,7 @@ const ACTIONS = {
     return [m.payer, config.mandate, 'renew', [arg.u64(m.id), arg.u32(whole(a.periods, 'periods', 1000)), arg.u32(await approveUntil())]];
   },
   async cancel(a) {
-    need(isParty(a.by), 'bad address');
+    need(isAccount(a.by), 'bad address');
     return [a.by, config.mandate, 'cancel', [arg.u64(mandateId(a.id)), arg.address(a.by)]];
   },
   async draw(a) {
@@ -55,15 +55,15 @@ const ACTIONS = {
   },
   async pay_invoice(a) {
     need(isAccount(a.from) && isAccount(a.merchant), 'bad address');
-    const till = state.tills[a.merchant];
+    const till = await findTill(a.merchant);
     need(till, 'this merchant has no till yet');
-    const to = invoiceAddress(till, a.invoice);
+    const to = invoiceAddress(till, invoiceNumber(a.invoice));
     return [a.from, token(a.token), 'transfer', [arg.address(a.from), arg.address(to), arg.i128(amount(a.amount, 'amount'))]];
   },
 };
 
 async function approveUntil() {
-  return (await rpc.getLatestLedger()).sequence + config.approveLedgers;
+  return (await patiently(() => rpc.getLatestLedger())).sequence + config.approveLedgers;
 }
 
 async function create(a, fixed) {
@@ -78,36 +78,39 @@ async function create(a, fixed) {
 
 const API = {
   'GET /api/config': () => ({
-    network: config.network, passphrase: config.passphrase, rpc: config.rpc, friendbot: config.friendbot,
+    network: config.network, passphrase: config.passphrase, rpc: config.publicRpc, friendbot: config.friendbot,
     mandate: config.mandate, tokens: config.tokens, keeper: keeperAddress(),
   }),
   'GET /api/stats': () => ({ ...stats(), feed: state.feed.slice(0, 40) }),
   'GET /api/mandates': (q) => {
     const all = Object.values(state.mandates).filter((m) => (!q.payer || m.payer === q.payer) && (!q.payee || m.payee === q.payee));
-    return all.sort((a, b) => Number(b.id) - Number(a.id)).slice(0, 500);
+    return all.sort((a, b) => Number(b.id) - Number(a.id)).slice(0, 500).map(withRenewal);
   },
   'GET /api/balance': async (q) => {
     need(isParty(q.address), 'bad address');
-    // An account without a trustline for the token has no balance to read.
-    const balance = await read(token(q.token), 'balance', [arg.address(q.address)]).catch(() => null);
+    // An account without a trustline for the token has no balance to read. That
+    // is an answer. An RPC that does not reply is not, and must not look like one.
+    const balance = await read(token(q.token), 'balance', [arg.address(q.address)]).catch((e) => {
+      if (e.fromContract) return null;
+      throw e;
+    });
     return { balance: balance === null ? null : balance.toString() };
   },
-  'GET /api/till': (q) => {
+  'GET /api/till': async (q) => {
     need(isAccount(q.merchant), 'bad merchant address');
-    const till = state.tills[q.merchant] || null;
+    const till = await findTill(q.merchant);
     return { till, payments: till ? state.payments.filter((p) => p.till === till).slice(0, 200) : [] };
   },
-  'GET /api/invoice': (q) => {
+  'GET /api/invoice': async (q) => {
     need(isAccount(q.merchant), 'bad merchant address');
-    const till = state.tills[q.merchant];
+    const number = invoiceNumber(q.n);
+    const till = await findTill(q.merchant);
     need(till, 'this merchant has no till yet');
-    const number = BigInt(q.n ?? '').toString();
     return { till, address: invoiceAddress(till, number), number, payments: state.payments.filter((p) => p.till === till && p.invoice === number) };
   },
   'POST /api/build': async (_, body) => {
-    const action = ACTIONS[body.action];
-    need(action, 'unknown action');
-    const [source, contract, method, args] = await action(body);
+    need(Object.hasOwn(ACTIONS, String(body.action)), 'unknown action');
+    const [source, contract, method, args] = await ACTIONS[body.action](body);
     return { xdr: await build(source, contract, method, args), source };
   },
   'POST /api/submit': async (_, body) => {
@@ -119,22 +122,31 @@ const API = {
 };
 
 async function body(req) {
-  let text = '';
+  const chunks = [];
+  let size = 0;
   for await (const chunk of req) {
-    text += chunk;
-    need(text.length < 65536, 'request too large');
+    chunks.push(chunk);
+    size += chunk.length;
+    need(size < 65536, 'request too large');
   }
-  try { return JSON.parse(text || '{}'); } catch { throw new Refused('the request body is not JSON'); }
+  let data;
+  try { data = JSON.parse(Buffer.concat(chunks).toString() || '{}'); } catch { throw new Refused('the request body is not JSON'); }
+  need(data && typeof data === 'object', 'the request body must be a JSON object');
+  return data;
 }
 
 function send(res, status, type, content) {
-  res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer' });
+  res.writeHead(status, {
+    'content-type': type, 'cache-control': 'no-store', 'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
+    // Nobody may put a page with a Subscribe button inside a frame of their own.
+    'content-security-policy': "frame-ancestors 'none'; object-src 'none'; base-uri 'none'", 'x-frame-options': 'DENY',
+  });
   res.end(content);
 }
 
 async function serveFile(res, path) {
   const file = VENDOR[path] ? join(ROOT, VENDOR[path]) : join(PUBLIC, normalize(PAGES[path] || path));
-  if (!VENDOR[path] && !file.startsWith(PUBLIC)) return send(res, 404, 'text/plain', 'not found');
+  if (!VENDOR[path] && !file.startsWith(PUBLIC + sep)) return send(res, 404, 'text/plain', 'not found');
   try {
     send(res, 200, TYPES[extname(file)] || 'application/octet-stream', await readFile(file));
   } catch {
@@ -143,15 +155,17 @@ async function serveFile(res, path) {
 }
 
 const server = createServer(async (req, res) => {
-  const url = new URL(req.url, 'http://x');
-  const handler = API[`${req.method} ${url.pathname}`];
-  if (!handler) return req.method === 'GET' ? serveFile(res, url.pathname) : send(res, 405, 'text/plain', 'method not allowed');
+  // A path like "//" is no valid URL. It must not take the server down.
+  let url;
+  try { url = new URL(req.url, 'http://x'); } catch { return send(res, 400, 'text/plain', 'bad request'); }
+  const method = req.method === 'HEAD' ? 'GET' : req.method;
+  const handler = API[`${method} ${url.pathname}`];
+  if (!handler) return method === 'GET' ? serveFile(res, url.pathname) : send(res, 405, 'text/plain', 'method not allowed');
   try {
     const result = await handler(Object.fromEntries(url.searchParams), req.method === 'POST' ? await body(req) : null);
     send(res, 200, 'application/json', JSON.stringify(result));
   } catch (e) {
-    const refused = e instanceof Refused || e instanceof RangeError || e instanceof SyntaxError;
-    send(res, refused ? 400 : 502, 'application/json', JSON.stringify({ error: refused && e instanceof Refused ? e.message : explain(e) }));
+    send(res, e instanceof Refused ? 400 : 502, 'application/json', JSON.stringify({ error: e instanceof Refused ? e.message : explain(e) }));
   }
 });
 
@@ -160,9 +174,8 @@ async function follow() {
   setTimeout(follow, config.pollMs);
 }
 
-await sync().catch((e) => console.error('first sync failed:', explain(e)));
 follow();
-if (config.keeper) await startKeeper();
+if (config.keeper) startKeeper();
 server.listen(config.port, config.host, () => {
   console.log(`Encore on http://${config.host}:${config.port} (${config.network}, contract ${config.mandate})`);
 });
