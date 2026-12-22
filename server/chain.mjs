@@ -10,7 +10,7 @@ export class Refused extends Error {}
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // The public RPC sheds load with these. They pass, so reads are tried again.
-const PASSING = /-32001|processing limit|status code (429|50[234])|ECONN|ETIMEDOUT|EAI_AGAIN|socket hang up|timeout/i;
+const PASSING = /-32001|processing limit|status code (429|50[234])|ECONN|ETIMEDOUT|EAI_AGAIN|fetch failed|socket hang up|timeout/i;
 export async function patiently(fn, tries = 4) {
   for (let i = 1; ; i++) {
     try {
@@ -56,7 +56,7 @@ export function explain(error) {
   if (code && (ours || TOKEN_ERRORS[code])) return ours ? ERRORS[code] : TOKEN_ERRORS[code];
   if (/trustline/i.test(text)) return 'The account has no trustline for this token.';
   if (/balance is not sufficient|resulting balance/i.test(text)) return 'The balance does not cover this.';
-  if (PASSING.test(text)) return 'The Stellar RPC is busy. Try again in a moment.';
+  if (PASSING.test(text)) return 'The Stellar RPC is busy or cannot be reached. Try again in a moment.';
   if (/Account not found/i.test(text)) return 'This account does not exist on the network yet. Fund it first.';
   return text.split('\n')[0].slice(0, 300);
 }
