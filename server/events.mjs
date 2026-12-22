@@ -17,7 +17,8 @@ const PAGE = 200;
  */
 export async function eventsBetween(getEvents, from, to, filters, wait = () => new Promise((r) => setTimeout(r, 1500))) {
   const out = [];
-  let request = { startLedger: from, filters, limit: PAGE };
+  // The end is exclusive, and only the first request may name it.
+  let request = { startLedger: from, endLedger: to + 1, filters, limit: PAGE };
   for (let stalls = 0; ;) {
     const page = await getEvents(request);
     out.push(...page.events.filter((e) => e.ledger <= to));

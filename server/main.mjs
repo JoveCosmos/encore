@@ -74,9 +74,14 @@ async function approveUntil(period, periods) {
   return (await patiently(() => rpc.getLatestLedger())).sequence + Math.min(needed, config.approveLedgers);
 }
 
+const LONGEST_DAYS = 170;
 async function create(a, fixed) {
   need(isAccount(a.payer) && isParty(a.payee), 'bad address');
   need(a.payer !== a.payee, 'payer and payee must differ');
+  // An approval on Stellar lives about 180 days at most. Terms that outlast it
+  // would promise charges that can never be collected.
+  const days = Math.floor((whole(a.period, 'period', 10 * 365 * 86400) * whole(a.periods, 'periods', 1000)) / 86400);
+  need(days <= LONGEST_DAYS, `an approval can last ${LONGEST_DAYS} days at most, and these terms run ${days} days. Choose fewer or shorter periods`);
   return [a.payer, config.mandate, 'create', [
     arg.address(a.payer), arg.address(a.payee), arg.address(token(a.token)),
     arg.i128(amount(a.cap, 'cap')), arg.u64(whole(a.period, 'period', 10 * 365 * 86400)),
