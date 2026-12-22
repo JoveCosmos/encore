@@ -178,7 +178,7 @@ const server = createServer(async (req, res) => {
     const result = await handler(Object.fromEntries(url.searchParams), req.method === 'POST' ? await body(req) : null);
     send(res, 200, 'application/json', JSON.stringify(result));
   } catch (e) {
-    send(res, e instanceof Refused || saidNo(e) ? 400 : 502, 'application/json', JSON.stringify({ error: e instanceof Refused ? e.message : explain(e) }));
+    send(res, e instanceof Refused || saidNo(e) ? 400 : 502, 'application/json', JSON.stringify({ error: e instanceof Refused ? e.message : explain(e), again: e.again }));
   }
 });
 

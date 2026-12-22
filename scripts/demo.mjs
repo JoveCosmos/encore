@@ -21,7 +21,7 @@ const step = (text) => console.log(`\n${text}`);
 async function api(path, body) {
   const res = await fetch(BASE + path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined);
   const data = await res.json();
-  if (!res.ok) throw new Error(data.error);
+  if (!res.ok) throw Object.assign(new Error(data.error), { again: data.again });
   return data;
 }
 
@@ -29,11 +29,19 @@ const config = await api('/api/config');
 const token = config.tokens.find((t) => t.code === CODE)?.id;
 if (!token) throw new Error(`no token called ${CODE} here`);
 
-async function act(keypair, action, args) {
+async function act(keypair, action, args, tries = 3) {
   const { xdr } = await api('/api/build', { action, ...args });
   const tx = TransactionBuilder.fromXDR(xdr, config.passphrase);
   tx.sign(keypair);
-  const done = await api('/api/submit', { xdr: tx.toXDR() });
+  let done;
+  try {
+    done = await api('/api/submit', { xdr: tx.toXDR() });
+  } catch (e) {
+    // Others use the same contract. When they got in between, build and sign again.
+    if (!e.again || tries <= 1) throw e;
+    console.log(`  ${action}: ${e.message}`);
+    return act(keypair, action, args, tries - 1);
+  }
   console.log(`  ${action}: ${done.hash}`);
   return done.result;
 }

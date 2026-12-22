@@ -94,12 +94,35 @@ export async function read(contractId, method, args = [], since = 0) {
   throw new Error('The Stellar RPC is behind. Try again in a moment.');
 }
 
+// A new mandate takes the next number, and a transaction must name every entry
+// it writes before it is signed. When others sign up in the same few seconds the
+// number has moved on by the time it runs, so the next few are named as well,
+// with room to load them, since by then they exist.
+const SPARE_IDS = 5;
+const SPARE_FEE = 50_000n; // stroops, more than naming them costs
+
+function nameNextIds(sim, contractId) {
+  const id = S.scValToNative(sim.result.retval);
+  const spare = Array.from({ length: SPARE_IDS }, (_, i) => S.xdr.LedgerKey.contractData(new S.xdr.LedgerKeyContractData({
+    contract: S.Address.fromString(contractId).toScAddress(),
+    key: S.xdr.ScVal.scvVec([S.nativeToScVal('Mandate', { type: 'symbol' }), arg.u64(id + BigInt(i + 1))]),
+    durability: S.xdr.ContractDataDurability.persistent,
+  })));
+  const { instructions, diskReadBytes, writeBytes } = sim.transactionData.build().resources;
+  sim.transactionData
+    .appendFootprint([], spare)
+    .setResources(instructions + 1_000_000, diskReadBytes + SPARE_IDS * 800, writeBytes + SPARE_IDS * 800)
+    .setResourceFee(BigInt(sim.minResourceFee) + SPARE_FEE);
+}
+
 /** Build a transaction for `source` to sign. Simulation fills in fees and footprint. */
 export async function build(source, contractId, method, args) {
   const account = await patiently(() => rpc.getAccount(source));
-  const prepared = await patiently(() => rpc.prepareTransaction(draft(account, contractId, method, args)))
-    .catch((e) => { throw Object.assign(e, { method }); });
-  return prepared.toXDR();
+  const tx = draft(account, contractId, method, args);
+  const sim = await patiently(() => rpc.simulateTransaction(tx));
+  if (sim.error) throw Object.assign(new Error(sim.error), { method });
+  if (contractId === config.mandate && method === 'create') nameNextIds(sim, contractId);
+  return S.rpc.assembleTransaction(tx, sim).build().toXDR();
 }
 
 function refusal(result) {
@@ -133,7 +156,10 @@ export async function submit(signedXdr) {
   if (sent.status === 'ERROR') throw new Error(refusal(sent.errorResult));
   const done = await patiently(() => rpc.pollTransaction(sent.hash, { attempts: 40 }));
   if (done.status === 'NOT_FOUND') throw new Error(`Transaction ${sent.hash} is sent but not confirmed yet. Look for it before you try again.`);
-  if (done.status !== 'SUCCESS') throw new Error(`transaction ${sent.hash} ended as ${done.status}`);
+  if (done.status !== 'SUCCESS') {
+    // It worked when it was built, so something it depends on moved since.
+    throw Object.assign(new Error(`The transaction failed because things changed while it was signed. Only the network fee was taken. Try again. (${sent.hash})`), { again: true });
+  }
   return { hash: sent.hash, result: done.returnValue ? S.scValToNative(done.returnValue) : null };
 }
 
