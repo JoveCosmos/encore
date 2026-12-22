@@ -18,7 +18,7 @@ const VENDOR = {
   '/vendor/qrcode.js': 'node_modules/qrcode-generator/dist/qrcode.js',
 };
 const PAGES = { '/': 'index.html', '/merchant': 'merchant.html', '/pay': 'pay.html', '/account': 'account.html' };
-const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml' };
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
 const need = (ok, message) => { if (!ok) throw new Refused(message); };
 const amount = (v, what) => { need(/^[1-9]\d{0,30}$/.test(String(v)), `${what} must be a positive whole number of base units`); return String(v); };
