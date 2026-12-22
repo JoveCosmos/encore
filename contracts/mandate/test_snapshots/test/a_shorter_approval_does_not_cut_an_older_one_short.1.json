@@ -165,7 +165,7 @@
                       "i128": "650"
                     },
                     {
-                      "u32": 10
+                      "u32": 1000
                     }
                   ]
                 }
@@ -176,6 +176,7 @@
         }
       ]
     ],
+    [],
     []
   ],
   "ledger": {
@@ -279,6 +280,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "approved_until"
+                    },
+                    "val": {
+                      "u32": 1000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "cap"
                     },
                     "val": {
@@ -306,7 +315,7 @@
                       "symbol": "misses"
                     },
                     "val": {
-                      "u32": 1
+                      "u32": 0
                     }
                   },
                   {
@@ -338,7 +347,7 @@
                       "symbol": "pulls"
                     },
                     "val": {
-                      "u32": 1
+                      "u32": 2
                     }
                   },
                   {
@@ -346,7 +355,7 @@
                       "symbol": "reserved"
                     },
                     "val": {
-                      "i128": "500"
+                      "i128": "400"
                     }
                   },
                   {
@@ -370,7 +379,7 @@
                       "symbol": "total"
                     },
                     "val": {
-                      "i128": "100"
+                      "i128": "200"
                     }
                   }
                 ]
@@ -379,7 +388,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 535680
       },
       {
         "entry": {
@@ -407,6 +416,14 @@
                     },
                     "val": {
                       "bool": true
+                    }
+                  },
+                  {
+                    "key": {
+                      "symbol": "approved_until"
+                    },
+                    "val": {
+                      "u32": 10
                     }
                   },
                   {
@@ -511,7 +528,37 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 34560
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Until"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                  },
+                  {
+                    "address": "CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "u32": 1000
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4095
       },
       {
         "entry": {
@@ -559,7 +606,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 4095
       },
       {
         "entry": {
@@ -643,7 +690,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "650"
+                      "i128": "550"
                     }
                   },
                   {
@@ -651,7 +698,7 @@
                       "symbol": "live_until_ledger"
                     },
                     "val": {
-                      "u32": 10
+                      "u32": 1000
                     }
                   }
                 ]
@@ -687,7 +734,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "900"
+                      "i128": "800"
                     }
                   },
                   {
@@ -739,7 +786,7 @@
                       "symbol": "amount"
                     },
                     "val": {
-                      "i128": "100"
+                      "i128": "200"
                     }
                   },
                   {
@@ -881,45 +928,9 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 4095
       }
     ]
   },
-  "events": [
-    {
-      "event": {
-        "ext": "v0",
-        "contract_id": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
-        "type": "contract",
-        "body": {
-          "v0": {
-            "topics": [
-              {
-                "symbol": "missed"
-              },
-              {
-                "u64": "1"
-              },
-              {
-                "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAK3IM"
-              }
-            ],
-            "data": {
-              "map": [
-                {
-                  "key": {
-                    "symbol": "misses"
-                  },
-                  "val": {
-                    "u32": 1
-                  }
-                }
-              ]
-            }
-          }
-        }
-      },
-      "failed_call": false
-    }
-  ]
+  "events": []
 }

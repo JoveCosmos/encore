@@ -220,6 +220,14 @@
                   },
                   {
                     "key": {
+                      "symbol": "approved_until"
+                    },
+                    "val": {
+                      "u32": 1000
+                    }
+                  },
+                  {
+                    "key": {
                       "symbol": "cap"
                     },
                     "val": {
@@ -320,7 +328,37 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 535680
+      },
+      {
+        "entry": {
+          "last_modified_ledger_seq": 0,
+          "data": {
+            "contract_data": {
+              "ext": "v0",
+              "contract": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAHK3M",
+              "key": {
+                "vec": [
+                  {
+                    "symbol": "Until"
+                  },
+                  {
+                    "address": "CAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAITA4"
+                  },
+                  {
+                    "address": "CBEPDNVYXQGWB5YUBXKJWYJA7OXTZW5LFLNO5JRRGE6Z6C5OSUZPCCEL"
+                  }
+                ]
+              },
+              "durability": "persistent",
+              "val": {
+                "u32": 1000
+              }
+            }
+          },
+          "ext": "v0"
+        },
+        "live_until": 4095
       },
       {
         "entry": {
@@ -368,7 +406,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 4095
       },
       {
         "entry": {
@@ -670,7 +708,7 @@
           },
           "ext": "v0"
         },
-        "live_until": 2073600
+        "live_until": 4095
       }
     ]
   },

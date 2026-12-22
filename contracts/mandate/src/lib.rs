@@ -20,8 +20,9 @@ use soroban_sdk::{
 };
 
 const DAY: u32 = 17_280;
-const KEEP_BELOW: u32 = 30 * DAY;
-const KEEP_FOR: u32 = 120 * DAY;
+const LEDGER_SECONDS: u64 = 5;
+/// Longest stretch of storage rent one call pays for.
+const KEEP_AT_MOST: u32 = 120 * DAY;
 /// Ten years, so that adding a period to a date can never overflow.
 const LONGEST_PERIOD: u64 = 10 * 365 * 86_400;
 
@@ -336,9 +337,6 @@ impl MandateContract {
             .with_current_contract(salt)
             .deploy_contract(ContractExecutable::Wasm(wasm), (merchant.clone(),));
         env.storage().persistent().set(&key, &till);
-        env.storage()
-            .persistent()
-            .extend_ttl(&key, KEEP_BELOW, KEEP_FOR);
         TillOpened {
             merchant,
             till: till.clone(),
@@ -425,9 +423,6 @@ fn add_allowance(env: &Env, token: &Address, payer: &Address, more: i128, until:
     let until = until.max(env.storage().persistent().get(&key).unwrap_or(0));
     client.approve(payer, &this, &total, &until);
     env.storage().persistent().set(&key, &until);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, KEEP_BELOW, KEEP_FOR);
 }
 
 fn load(env: &Env, id: u64) -> Result<Mandate, Error> {
@@ -437,13 +432,16 @@ fn load(env: &Env, id: u64) -> Result<Mandate, Error> {
         .ok_or(Error::NotFound)
 }
 
+/// Store the mandate and pay its rent until a day past the next period, no
+/// further. An entry that does get archived is not lost: the next transaction
+/// that touches it restores it. The rent of the contract itself is left to
+/// whoever runs it, because it is far more than one customer should pay.
 fn save(env: &Env, id: u64, m: &Mandate) {
     let key = Key::Mandate(id);
     env.storage().persistent().set(&key, m);
-    env.storage()
-        .persistent()
-        .extend_ttl(&key, KEEP_BELOW, KEEP_FOR);
-    env.storage().instance().extend_ttl(KEEP_BELOW, KEEP_FOR);
+    let period = (m.period / LEDGER_SECONDS).min((KEEP_AT_MOST - DAY) as u64) as u32;
+    let keep = period + DAY;
+    env.storage().persistent().extend_ttl(&key, keep / 2, keep);
 }
 
 #[cfg(test)]

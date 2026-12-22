@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { join, normalize, extname, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { config } from './config.mjs';
-import { rpc, read, build, submit, arg, explain, patiently, isAccount, isContract, isParty, Refused } from './chain.mjs';
+import { rpc, read, build, submit, arg, explain, saidNo, patiently, isAccount, isContract, isParty, Refused } from './chain.mjs';
 import { state, sync, stats, findTill, withRenewal } from './indexer.mjs';
 import { startKeeper, keeperAddress } from './keeper.mjs';
 import { invoiceAddress } from './muxed.mjs';
@@ -34,7 +34,9 @@ const ACTIONS = {
   async renew(a) {
     const m = state.mandates[mandateId(a.id)];
     need(m, 'no such mandate');
-    return [m.payer, config.mandate, 'renew', [arg.u64(m.id), arg.u32(whole(a.periods, 'periods', 1000)), arg.u32(await approveUntil())]];
+    const periods = whole(a.periods, 'periods', 1000);
+    const left = Number(BigInt(m.reserved) / BigInt(m.cap)) + 1;
+    return [m.payer, config.mandate, 'renew', [arg.u64(m.id), arg.u32(periods), arg.u32(await approveUntil(m.period, left + periods))]];
   },
   async cancel(a) {
     need(isAccount(a.by), 'bad address');
@@ -62,8 +64,14 @@ const ACTIONS = {
   },
 };
 
-async function approveUntil() {
-  return (await patiently(() => rpc.getLatestLedger())).sequence + config.approveLedgers;
+/**
+ * The ledger an approval for `periods` periods should last until: the time they
+ * take and a quarter more, plus a week, within what the network allows. Longer
+ * would only cost the payer more rent, since the network charges it by the day.
+ */
+async function approveUntil(period, periods) {
+  const needed = Math.ceil((Number(period) * periods * 1.25) / 5) + 7 * 17_280;
+  return (await patiently(() => rpc.getLatestLedger())).sequence + Math.min(needed, config.approveLedgers);
 }
 
 async function create(a, fixed) {
@@ -72,7 +80,7 @@ async function create(a, fixed) {
   return [a.payer, config.mandate, 'create', [
     arg.address(a.payer), arg.address(a.payee), arg.address(token(a.token)),
     arg.i128(amount(a.cap, 'cap')), arg.u64(whole(a.period, 'period', 10 * 365 * 86400)),
-    arg.bool(fixed), arg.u32(whole(a.periods, 'periods', 1000)), arg.u32(await approveUntil()),
+    arg.bool(fixed), arg.u32(whole(a.periods, 'periods', 1000)), arg.u32(await approveUntil(a.period, Number(a.periods))),
   ]];
 }
 
@@ -165,7 +173,7 @@ const server = createServer(async (req, res) => {
     const result = await handler(Object.fromEntries(url.searchParams), req.method === 'POST' ? await body(req) : null);
     send(res, 200, 'application/json', JSON.stringify(result));
   } catch (e) {
-    send(res, e instanceof Refused ? 400 : 502, 'application/json', JSON.stringify({ error: e instanceof Refused ? e.message : explain(e) }));
+    send(res, e instanceof Refused || saidNo(e) ? 400 : 502, 'application/json', JSON.stringify({ error: e instanceof Refused ? e.message : explain(e) }));
   }
 });
 

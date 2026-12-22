@@ -3,8 +3,8 @@
     "passphrase": "Test SDF Network ; September 2015",
     "rpc": "https://soroban-testnet.stellar.org",
     "friendbot": "https://friendbot.stellar.org",
-    "mandate": "CCGU4GZBKYJX7YZS2FOYC3QUK47BA6NNVWNTMA4A4LLSVQOM7PGSM64W",
-    "since": 6385589,
+    "mandate": "CCXPGY5GJIFWBMZT74TABGW3FGVRM32342I2Q35CJJTJQITYWP2PQCDK",
+    "since": 6385647,
     "till_wasm": "89d9cbc513a1c8911db2db7b2f2ad2030eb7b073cfb58b311d5c9d60c6e27f0b",
     "tokens": [
       { "code": "XLM", "id": "CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC", "decimals": 7 },
