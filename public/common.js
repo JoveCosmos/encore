@@ -13,7 +13,10 @@ async function api(path, body) {
   const res = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : undefined)
     .catch(() => { throw new Error('The Encore server cannot be reached. Check that it is running, then try again.'); });
   const data = await res.json().catch(() => ({ error: `the server answered ${res.status}` }));
-  if (!res.ok) throw new Error(plainly(data.error || `the server answered ${res.status}`));
+  if (!res.ok) {
+    const again = data.again || /in the meantime|ended as FAILED/.test(data.error);
+    throw Object.assign(new Error(plainly(data.error || `the server answered ${res.status}`)), { again });
+  }
   return data;
 }
 
@@ -28,7 +31,7 @@ const SAYINGS = [
 function plainly(text) {
   const known = SAYINGS.find(([pattern]) => pattern.test(text));
   if (known) return known[1];
-  const line = String(text).slice(0, 200);
+  const line = String(text).replace(/ \([0-9a-f]{64}\)/, '').slice(0, 200);
   return line.charAt(0).toUpperCase() + line.slice(1) + (/[.!?]$/.test(line) ? '' : '.');
 }
 
@@ -59,6 +62,7 @@ function roughly(units, tokenId) {
   return `${fromUnits(((BigInt(units) / cut) * cut).toString(), t.decimals)} ${t.code}`;
 }
 const money = (units, tokenId) => `${fromUnits(units, tokenById(tokenId).decimals)} ${tokenById(tokenId).code}`;
+const pause = (ms) => new Promise((done) => setTimeout(done, ms));
 const short = (address) => (address ? `${address.slice(0, 5)}...${address.slice(-5)}` : '');
 
 const PERIODS = [
@@ -168,6 +172,12 @@ const wallet = {
         toast('Making your demo wallet and funding it from the testnet faucet. This takes a few seconds...', false, 60000);
         const res = await fetch(`${config.friendbot}?addr=${key.publicKey()}`).catch(() => ({ ok: false }));
         if (!res.ok) throw new Error('The testnet faucet did not answer. Try again in a moment.');
+        // The faucet answers before every server has seen the new account.
+        for (let i = 0; i < 15; i++) {
+          const { balance } = await api(`/api/balance?address=${key.publicKey()}&token=${tokenByCode('XLM').id}`).catch(() => ({ balance: null }));
+          if (balance !== null) break;
+          await pause(1000);
+        }
         toast('Your demo wallet is ready, with test XLM from the faucet.');
       }
       this.address = key.publicKey();
@@ -262,12 +272,21 @@ async function act(action, args, button) {
   const say = (t) => { if (button) button.textContent = t; };
   if (button) button.disabled = true;
   try {
-    say('Preparing...');
-    const { xdr } = await api('/api/build', { action, ...args });
-    say(wallet.kind === 'freighter' ? 'Sign in Freighter...' : 'Signing...');
-    const signed = await wallet.sign(xdr);
-    say('Sending...');
-    return await api('/api/submit', { xdr: signed });
+    for (let tries = 1; ; tries++) {
+      try {
+        say('Preparing...');
+        const { xdr } = await api('/api/build', { action, ...args });
+        say(wallet.kind === 'freighter' ? 'Sign in Freighter...' : 'Signing...');
+        const signed = await wallet.sign(xdr);
+        say('Sending...');
+        return await api('/api/submit', { xdr: signed });
+      } catch (e) {
+        // Another transaction got in between and this one changed nothing. A demo
+        // wallet signs again by itself. A real wallet is never asked twice.
+        if (!DEMO[wallet.kind] || tries === 3 || !e.again) throw e;
+        await pause(3000);
+      }
+    }
   } catch (e) {
     toast(plainly(e.message), true);
     return null;

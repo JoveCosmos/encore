@@ -53,6 +53,7 @@
     <section class="gap stack">
       <h2>Budgets granted to you</h2>
       <p class="soft">A payer lets you draw any amounts up to a cap per period. A payer grants one in My payments, using your address.</p>
+      <button class="small" id="copyMe">Copy my address</button>
       <div class="scroll"><table id="budgets"></table></div>
     </section>
 
@@ -168,6 +169,7 @@ $('#invForm').onsubmit = (ev) => {
 $('#openTill').onclick = async (ev) => {
   if (await act('open_till', { merchant: wallet.address }, ev.target)) { toast('Your till is open. You can make invoice links now.'); draw(); }
 };
+$('#copyMe').onclick = () => copy(wallet.address, 'Your address is copied');
 wallet.onChange(() => { $('#subLink').hidden = $('#invLink').hidden = true; });
 </script>
 </body>

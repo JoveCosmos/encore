@@ -73,8 +73,8 @@ so one browser can play both sides, each in its own tab.
 3. Wait a minute. The next charge is collected and both tabs show it.
 4. Back in the merchant tab: press **Open my till**, make an invoice link, open it, switch to Demo wallet 2 and press
    **Pay from connected wallet**. The ticket turns to "Paid", and the payment is forwarded to the merchant.
-5. **My payments**, as Demo wallet 2: approve more charges, cancel, or grant a budget to the merchant's address (point at
-   the short address on the merchant page to see it in full). The merchant can then draw from it up to the cap.
+5. **My payments**, as Demo wallet 2: approve more charges, cancel, or grant a budget to the merchant's address
+   (**Copy my address** on the merchant page). The merchant can then draw from it up to the cap.
 
 ### Or from the command line
 
