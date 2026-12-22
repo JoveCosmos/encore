@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Merchant, Encore</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -141,7 +141,8 @@ start('/merchant', async () => {
   for (const select of document.querySelectorAll('select[name=token]')) {
     select.replaceChildren(...config.tokens.map((t) => el('option', { value: t.code, textContent: t.code })));
   }
-  const periods = config.network === 'testnet' ? [[60, 'Every minute'], ...PERIODS.slice(2).map(([s, n]) => [s, 'Every ' + n])] : PERIODS.slice(2).map(([s, n]) => [s, 'Every ' + n]);
+  // Yearly is left out: no approval can run that far ahead.
+  const periods = PERIODS.filter(([s]) => (s >= 86400 || (s === 60 && config.network === 'testnet')) && mostPeriods(s) > 1).map(([s, n]) => [s, 'Every ' + n]);
   $('#subForm select[name=period]').replaceChildren(...periods.map(([s, n]) => el('option', { value: s, textContent: n, defaultSelected: s === (config.network === 'testnet' ? 60 : 2592000) })));
   await draw();
 }, draw);

@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My payments, Encore</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -38,7 +38,7 @@
         <label><span>Cap per period</span><input name="cap" inputmode="decimal" placeholder="5.00" required></label>
         <label><span>Token</span><select name="token"></select></label>
         <label><span>Period</span><select name="period"></select></label>
-        <label><span>Periods approved</span><select name="periods"><option>7</option><option selected>30</option><option>90</option></select></label>
+        <label><span>Periods approved</span><select name="periods"></select></label>
         <button class="primary">Grant budget</button>
       </form>
     </section>
@@ -56,12 +56,16 @@ function card(m) {
        ['Paid so far', `${money(m.total, m.token)} in ${m.pulls} ${m.pulls === 1 ? 'charge' : 'charges'}`], ['Approved charges left', String(left)]]
     : [['Cap', `${money(m.cap, m.token)} ${every(m.period)}`], ['Used this period', money(spentNow(m), m.token)],
        ['Drawn in total', `${money(m.total, m.token)} in ${m.pulls} ${m.pulls === 1 ? 'draw' : 'draws'}`], ['Approval left', money(m.reserved, m.token)]];
-  const actions = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' });
+  const actions = el('div', { className: 'row' });
   if (m.active) {
+    // One approval cannot run further ahead than the network allows, so offer what still fits.
+    const more = Math.min(m.fixed ? 6 : 30, mostPeriods(m.period) - (lapsed(m) ? 0 : Math.ceil(Number(m.reserved) / Number(m.cap))));
+    const text = `${more} more ${m.fixed ? 'charge' : 'period'}${more === 1 ? '' : 's'}`;
     actions.append(
-      el('button', { className: 'small', textContent: m.fixed ? 'Approve 6 more charges' : 'Approve 30 more periods', onclick: async (ev) => {
-        if (await act('renew', { id: m.id, periods: m.fixed ? 6 : 30 }, ev.target)) { toast(m.fixed ? 'Renewed for 6 more charges.' : 'Renewed for 30 more periods.'); draw(); }
-      } }),
+      more < 1 ? el('span', { className: 'soft fine', textContent: 'Approved as far ahead as Stellar allows. You can renew later.' })
+        : el('button', { className: 'small', textContent: `Approve ${text}`, onclick: async (ev) => {
+          if (await act('renew', { id: m.id, periods: more }, ev.target)) { toast(`Renewed, ${text} approved.`); draw(); }
+        } }),
       el('button', { className: 'small', textContent: m.fixed ? 'Cancel subscription' : 'Cancel budget', onclick: async (ev) => {
         if (await act('cancel', { id: m.id, by: me }, ev.target)) { toast('Cancelled. Nothing more can be taken.'); draw(); }
       } }));
@@ -87,7 +91,10 @@ async function draw() {
   // After subscribing, the pay page sends people here with the new number.
   const started = mandates.find((m) => m.id === new URLSearchParams(location.search).get('new'));
   $('#fresh').hidden = !started?.active;
-  if (started) $('#fresh').textContent = `Subscription ${started.id} is active. ${money(started.cap, started.token)} was charged at the start, the rest follows ${every(started.period)}. You can cancel below.`;
+  const unpaid = started && started.pulls === 0;
+  $('#fresh').className = unpaid ? 'notice' : 'notice good';
+  if (unpaid) $('#fresh').textContent = `Subscription ${started.id} was made, but the first charge of ${money(started.cap, started.token)} could not be taken. Your wallet does not hold enough. Add ${tokenById(started.token).code} before the next charge, or cancel below.`;
+  else if (started) $('#fresh').textContent = `Subscription ${started.id} is active. ${money(started.cap, started.token)} was charged at the start, the rest follows ${every(started.period)}. You can cancel below.`;
   if (!changed([me, mandates, mandates.map((m) => [nextCharge(m), spentNow(m)])])) return;
   $('#list').replaceChildren(...(mandates.length ? mandates.map(card) : [el('p', { className: 'empty', textContent: 'This wallet has not agreed to any recurring payment. Subscribe through a merchant link, or grant a budget below.' })]));
 }
@@ -95,6 +102,11 @@ async function draw() {
 start('/account', async () => {
   $('#budgetForm select[name=token]').replaceChildren(...config.tokens.map((t) => el('option', { value: t.code, textContent: t.code })));
   $('#budgetForm select[name=period]').replaceChildren(...PERIODS.slice(1, 5).map(([s, n]) => el('option', { value: s, textContent: 'Per ' + n, defaultSelected: s === 86400 })));
+  const period = $('#budgetForm select[name=period]');
+  const counts = () => $('#budgetForm select[name=periods]').replaceChildren(...countOptions([3, 5, 7, 24, 30, 90], 30, period.value));
+  period.onchange = counts;
+  $('#budgetForm').onreset = () => setTimeout(counts);
+  counts();
   await draw();
 }, draw);
 $('#budgetForm').onsubmit = async (ev) => {

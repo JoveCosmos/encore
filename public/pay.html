@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Pay, Encore</title>
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -37,6 +37,7 @@ function readTerms() {
   if (q.has('every')) {
     const period = /^\d{1,9}$/.test(q.get('every')) ? Number(q.get('every')) : 0;
     if (period < 1 || period > MAX_PERIOD) throw new Error('It has no valid period.');
+    if (mostPeriods(period) < 1) throw new Error('Its period is longer than any approval on Stellar can run, about 170 days.');
     return { kind: 'subscription', to, token, units, label, period };
   }
   const number = q.get('invoice') || '';
@@ -61,18 +62,20 @@ function head() {
     terms.label ? el('p', { className: 'soft fine', textContent: 'The name above was written by whoever made this link. Encore does not check it.' }) : null);
 }
 
-/** What the connected wallet needs to know before it pays, or nothing. */
+/** Say what the connected wallet holds. False when it cannot pay, with what to do about it. */
 async function walletLine(line, needed) {
-  if (!wallet.address) return;
+  if (!wallet.address) return true;
   const { balance } = await api(`/api/balance?address=${wallet.address}&token=${terms.token.id}`).catch(() => ({}));
-  if (balance === undefined) return;
+  if (balance === undefined) return true;
   const code = terms.token.code;
+  const enough = balance !== null && BigInt(balance) >= BigInt(needed);
+  line.className = enough ? 'soft' : 'notice';
   if (balance === null) {
     line.textContent = code === 'XLM' ? 'This wallet does not exist on the network yet. Fund it with XLM first.' : `This wallet cannot hold ${code} yet. Add a ${code} trustline in your wallet, then come back.`;
   } else {
-    const enough = BigInt(balance) >= BigInt(needed);
-    line.textContent = `Your wallet holds ${roughly(balance, terms.token.id)}.${enough ? '' : ' That is not enough.'}`;
+    line.textContent = `Your wallet holds ${roughly(balance, terms.token.id)}.${enough ? '' : ` That does not cover ${money(needed, terms.token.id)}. Add ${code} to it or connect another wallet, then try again. Nothing was taken.`}`;
   }
+  return enough;
 }
 
 /** The merchant opened their own link. Paying oneself proves nothing, so offer the other demo wallet. */
@@ -89,7 +92,7 @@ function ownLink() {
 }
 
 function subscription() {
-  const periods = el('select', { ariaLabel: 'Number of charges you approve' }, ...[3, 6, 12, 24].map((n) => el('option', { value: n, textContent: `${n} charges`, defaultSelected: n === 6 })));
+  const periods = el('select', { ariaLabel: 'Number of charges you approve' }, ...countOptions([1, 3, 5, 6, 12, 24], 6, terms.period, (n) => (n === 1 ? '1 charge' : `${n} charges`)));
   const total = el('dd', { className: 'num' });
   const sum = () => (total.textContent = money((BigInt(terms.units) * BigInt(periods.value)).toString(), terms.token.id));
   periods.onchange = sum;
@@ -97,6 +100,7 @@ function subscription() {
   const line = el('p', { className: 'soft', role: 'status' });
   walletLine(line, terms.units);
   const go = el('button', { className: 'primary', textContent: wallet.address ? 'Subscribe' : 'Connect wallet to subscribe', onclick: async () => {
+    if (!await walletLine(line, terms.units)) return;
     const done = await act('subscribe', { payer: wallet.address, payee: terms.to, token: terms.token.id, cap: terms.units, period: terms.period, periods: Number(periods.value) }, go);
     if (done) location.href = '/account?new=' + done.result;
   } });
@@ -116,6 +120,7 @@ function invoice(info) {
   const line = el('p', { className: 'soft' });
   walletLine(line, terms.units);
   const go = el('button', { className: 'primary', textContent: wallet.address ? 'Pay from connected wallet' : 'Connect wallet to pay', onclick: async () => {
+    if (!await walletLine(line, terms.units)) return;
     const done = await act('pay_invoice', { from: wallet.address, merchant: terms.to, token: terms.token.id, invoice: terms.invoice, amount: terms.units }, go);
     if (!done) return;
     go.disabled = true;

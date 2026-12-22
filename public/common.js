@@ -64,6 +64,16 @@ const short = (address) => (address ? `${address.slice(0, 5)}...${address.slice(
 const PERIODS = [
   [60, 'minute'], [3600, 'hour'], [86400, 'day'], [604800, 'week'], [2592000, '30 days'], [31536000, 'year'],
 ];
+// The network lets a token approval run about 173 days ahead, so an approval
+// covers at most as many periods as fit in 170.
+const LONGEST_APPROVAL = 170 * 86400;
+const mostPeriods = (period) => Math.min(1000, Math.floor(LONGEST_APPROVAL / Number(period)));
+/** Choices for "how many periods", inside that limit, as options for a select. */
+function countOptions(counts, preferred, period, name = (n) => String(n)) {
+  const fit = counts.filter((n) => n <= mostPeriods(period));
+  const chosen = fit.includes(preferred) ? preferred : fit[fit.length - 1];
+  return fit.map((n) => el('option', { value: n, textContent: name(n), defaultSelected: n === chosen }));
+}
 function every(seconds) {
   const s = Number(seconds);
   const named = PERIODS.find(([n]) => n === s);
@@ -100,18 +110,23 @@ function toast(text, bad = false, ms = bad ? 9000 : 4500) {
   toast.timer = setTimeout(() => (t.className = ''), ms);
 }
 
-/** An approval that is used up comes first: only the payer can fix that, by renewing. */
+/** The approval is used up or has ended. A budget still works while some of it is left. */
+function lapsed(m) {
+  if (m.fixed) return m.needs_renewal ?? BigInt(m.reserved) < BigInt(m.cap);
+  return m.reserved === '0' || Number(m.approval_ends ?? Infinity) < now();
+}
+/** A lapsed approval comes first: only the payer can fix that, by renewing. */
 function mandateStatus(m) {
   if (!m.active) return ['off', 'Cancelled'];
-  const left = BigInt(m.reserved);
-  if (m.fixed ? left < BigInt(m.cap) : left === 0n) return ['warn', 'Needs renewal'];
+  if (lapsed(m)) return ['warn', 'Needs renewal'];
   if (m.misses > 0) return ['bad', `Past due, ${m.misses} missed`];
   return ['ok', 'Active'];
 }
 const now = () => Math.floor(Date.now() / 1000);
 function nextCharge(m) {
   if (!m.active) return 'None, cancelled';
-  if (BigInt(m.reserved) < BigInt(m.cap)) return 'None until renewed';
+  if (lapsed(m)) return 'None until renewed';
+  if (m.misses >= 3) return 'Stopped after 3 misses, renew to restart';
   return Number(m.mark) <= now() ? 'Due now' : when(m.mark);
 }
 /** The contract resets the used amount at the next draw, so an ended period reads as unused. */
@@ -309,8 +324,14 @@ async function start(current, main, redraw) {
   // One slow answer must not leave an empty page: say so, and keep trying.
   const trouble = el('p', { className: 'notice', role: 'alert', hidden: true, style: 'margin-top:20px' });
   $('main').prepend(trouble);
+  // Until the server has read the chain once, an empty list means nothing.
+  const reading = el('p', { className: 'notice good', role: 'status', hidden: true, style: 'margin-top:20px',
+    textContent: 'Reading the chain. This server has just started, so lists and numbers may be missing for a moment.' });
+  $('main').prepend(reading);
+  let synced = false;
   const guarded = (fn) => async () => {
     try {
+      if (!synced) reading.hidden = synced = Boolean((await api('/api/stats')).syncedAt);
       await fn();
       trouble.hidden = true;
     } catch (e) {
@@ -327,7 +348,8 @@ async function start(current, main, redraw) {
 
 /** True when `data` differs from the last call, so an unchanged list keeps its place and its keyboard focus. */
 const changed = (data) => {
-  const text = JSON.stringify(data);
+  // The end of an approval is an estimate that moves a little with every read.
+  const text = JSON.stringify(data, (key, value) => (key === 'approval_ends' ? undefined : value));
   const differs = text !== changed.last;
   changed.last = text;
   return differs;

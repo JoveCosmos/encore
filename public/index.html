@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Encore, subscriptions and checkout on Stellar</title>
 <meta name="description" content="Recurring payments, spending budgets and checkout for Stellar tokens. No accounts, no custody.">
-<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
@@ -32,7 +32,7 @@
 
   <section class="three gap">
     <div class="card"><h3>Subscriptions</h3><p class="soft">A fixed amount every period. Anyone can trigger a charge that is due, and the contract only ever pays the merchant, so the schedule needs no trusted server.</p></div>
-    <div class="card"><h3>Checkout</h3><p class="soft">Every invoice has its own deposit address. The customer sends a plain transfer to it, and the payment is matched to the invoice with no memo to forget.</p></div>
+    <div class="card"><h3>Checkout</h3><p class="soft">Every invoice has its own deposit address. The customer sends a plain transfer to it, and the payment is matched to the invoice with no memo to forget. Paying needs a wallet that can send to a W address, such as Freighter or the demo wallets.</p></div>
     <div class="card"><h3>Budgets</h3><p class="soft">Let a service or an AI agent draw what it needs, up to a cap per period that you set and can cancel. It can never take more than that.</p></div>
   </section>
 
@@ -74,16 +74,16 @@ async function draw() {
     [s.active, 'Active now'], [s.subscriptions, 'Subscriptions made'], [s.budgets, 'Budgets made'],
     [s.charges, 'Charges and draws'], [s.invoicesPaid, 'Invoices paid'], [s.tills, 'Merchant tills'],
   ];
-  $('#stats').replaceChildren(...cells.map(([n, label]) => el('div', {}, el('b', { className: 'num', textContent: n }), el('span', { textContent: label }))));
+  $('#stats').replaceChildren(...cells.map(([n, label]) => el('div', {}, el('b', { className: 'num', textContent: s.syncedAt ? n : '...' }), el('span', { textContent: label }))));
   const sums = Object.entries(s.collected).filter(([, v]) => v !== '0').map(([t, v]) => money(v, t));
-  $('#collected').textContent = !s.syncedAt ? 'Still reading the last week from the network. These numbers fill in when that is done.'
+  $('#collected').textContent = !s.syncedAt ? 'Reading the chain. The numbers appear when that is done.'
     : sums.length ? `Paid to merchants through subscriptions and budgets so far: ${sums.join(' and ')}, in test money.` : 'Nothing collected yet.';
   const feed = s.feed.filter((e) => LINES[e.kind]).sort((a, b) => b.ledger - a.ledger).slice(0, 12);
   if (!changed(feed.map((e) => [e.tx, LINES[e.kind](e)]))) return;
   $('#feed').replaceChildren(...(feed.length ? feed.map((e) => el('li', {},
     el('time', { textContent: when(e.at) }),
     el('span', { className: 'what', textContent: LINES[e.kind](e) }),
-    txLink(e.tx))) : [el('li', { className: 'empty', textContent: 'No activity in the last week.' })]));
+    txLink(e.tx))) : [el('li', { className: 'empty', textContent: s.syncedAt ? 'No activity in the last week.' : 'Reading the chain...' })]));
 }
 start('/', draw, draw);
 </script>
