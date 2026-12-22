@@ -175,10 +175,157 @@ fn bad_terms_are_refused() {
         .contract
         .try_create(&w.payer, &w.payer, &w.token, &5, &MONTH, &true, &3, &UNTIL);
     assert_eq!(r, Err(Ok(Error::BadTerms)));
+    let r = w.contract.try_create(
+        &w.payer,
+        &w.payee,
+        &w.token,
+        &5,
+        &u64::MAX,
+        &false,
+        &3,
+        &UNTIL,
+    );
+    assert_eq!(r, Err(Ok(Error::BadTerms)));
+    let r = w.contract.try_create(
+        &w.payer,
+        &w.payee,
+        &w.token,
+        &i128::MAX,
+        &MONTH,
+        &false,
+        &2,
+        &UNTIL,
+    );
+    assert_eq!(r, Err(Ok(Error::BadTerms)));
+}
+
+#[test]
+fn a_sign_up_that_cannot_pay_leaves_nothing_behind() {
+    let w = world();
+    let r = w.contract.try_create(
+        &w.payer, &w.payee, &w.token, &1_001, &MONTH, &true, &3, &UNTIL,
+    );
+    assert!(r.is_err());
+    assert_eq!(w.contract.count(), 0);
+    assert_eq!(w.balances.allowance(&w.payer, &w.contract.address), 0);
+    assert_eq!(w.balances.balance(&w.payer), 1_000);
+}
+
+#[test]
+fn a_lapsed_mandate_cannot_live_on_a_newer_approval() {
+    let w = world();
+    let other = Address::generate(&w.env);
+    let a = w.contract.create(
+        &w.payer, &w.payee, &w.token, &100, &MONTH, &true, &6, &UNTIL,
+    );
+    let lapsed_budget = w.contract.create(
+        &w.payer, &w.payee, &w.token, &10, &86_400, &false, &6, &UNTIL,
+    );
+    pass(&w.env, MONTH);
+    w.env.ledger().with_mut(|l| l.sequence_number = UNTIL + 1);
+    let later = UNTIL + 1_000;
+    let b = w
+        .contract
+        .create(&w.payer, &other, &w.token, &50, &86_400, &false, &3, &later);
+    assert_eq!(w.contract.charge(&a), false);
+    assert_eq!(
+        w.contract.try_draw(&lapsed_budget, &1),
+        Err(Ok(Error::AllowanceSpent))
+    );
+    assert_eq!(w.balances.balance(&w.payee), 100);
+    w.contract.draw(&b, &50);
+
+    // Renewing counts the new periods only, matched by the token's allowance.
+    w.contract.renew(&a, &2, &later);
+    assert_eq!(w.contract.get(&a).reserved, 200);
+    assert_eq!(
+        w.balances.allowance(&w.payer, &w.contract.address),
+        200 + 100
+    );
+    pass(&w.env, MONTH);
+    assert_eq!(w.contract.charge(&a), true);
+}
+
+#[test]
+fn a_shorter_approval_does_not_cut_an_older_one_short() {
+    let w = world();
+    let other = Address::generate(&w.env);
+    let a = w.contract.create(
+        &w.payer, &w.payee, &w.token, &100, &MONTH, &true, &6, &UNTIL,
+    );
+    let b = w
+        .contract
+        .create(&w.payer, &other, &w.token, &50, &86_400, &false, &3, &10);
+    pass(&w.env, MONTH);
+    w.env.ledger().with_mut(|l| l.sequence_number = 11);
+    assert_eq!(w.contract.charge(&a), true);
+    // The short one still ends when its own payer said it would.
+    assert_eq!(w.contract.try_draw(&b, &1), Err(Ok(Error::AllowanceSpent)));
+}
+
+#[test]
+fn a_late_charge_keeps_the_dates_and_a_long_gap_restarts_them() {
+    let w = world();
+    let start = w.env.ledger().timestamp();
+    let id = w.contract.create(
+        &w.payer, &w.payee, &w.token, &100, &MONTH, &true, &6, &UNTIL,
+    );
+    pass(&w.env, MONTH + MONTH / 2);
+    w.contract.charge(&id);
+    assert_eq!(w.contract.get(&id).mark, start + 2 * MONTH);
+    pass(&w.env, 3 * MONTH);
+    w.contract.charge(&id);
+    let now = w.env.ledger().timestamp();
+    assert_eq!(w.contract.get(&id).mark, now + MONTH);
+}
+
+#[test]
+fn a_budget_period_starts_on_the_grid_of_the_first() {
+    let w = world();
+    let start = w.env.ledger().timestamp();
+    let id = w
+        .contract
+        .create(&w.payer, &w.payee, &w.token, &50, &100, &false, &9, &UNTIL);
+    for bad in [0, -5, 51, i128::MAX, i128::MIN] {
+        assert_eq!(w.contract.try_draw(&id, &bad), Err(Ok(Error::OverCap)));
+    }
+    pass(&w.env, 350);
+    w.contract.draw(&id, &50);
+    assert_eq!(w.contract.get(&id).mark, start + 300);
+    pass(&w.env, 49);
+    assert_eq!(w.contract.try_draw(&id, &1), Err(Ok(Error::OverCap)));
+    pass(&w.env, 1);
+    w.contract.draw(&id, &1);
+}
+
+#[test]
+fn each_call_needs_the_right_signature() {
+    let w = world();
+    let sub = w.contract.create(
+        &w.payer, &w.payee, &w.token, &100, &MONTH, &true, &2, &UNTIL,
+    );
+    let budget = w.contract.create(
+        &w.payer, &w.payee, &w.token, &50, &86_400, &false, &2, &UNTIL,
+    );
+    pass(&w.env, MONTH);
+    // From here on nobody has signed anything.
+    w.env.set_auths(&[]);
+    assert!(w
+        .contract
+        .try_create(&w.payer, &w.payee, &w.token, &1, &MONTH, &true, &1, &UNTIL)
+        .is_err());
+    assert!(w.contract.try_draw(&budget, &1).is_err());
+    assert!(w.contract.try_renew(&sub, &1, &UNTIL).is_err());
+    assert!(w.contract.try_cancel(&sub, &w.payer).is_err());
+    assert!(w.contract.try_cancel(&sub, &w.payee).is_err());
+    assert!(w.contract.try_open_till(&w.payee).is_err());
+    // Only a due charge is open to anyone, and it pays the payee.
+    assert_eq!(w.contract.charge(&sub), true);
+    assert_eq!(w.balances.balance(&w.payee), 200);
 }
 
 mod till_wasm {
-    soroban_sdk::contractimport!(file = "../../target/wasm32v1-none/release/till.wasm");
+    soroban_sdk::contractimport!(file = "testdata/till.wasm");
 }
 
 #[test]

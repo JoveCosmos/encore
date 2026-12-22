@@ -22,6 +22,8 @@ use soroban_sdk::{
 const DAY: u32 = 17_280;
 const KEEP_BELOW: u32 = 30 * DAY;
 const KEEP_FOR: u32 = 120 * DAY;
+/// Ten years, so that adding a period to a date can never overflow.
+const LONGEST_PERIOD: u64 = 10 * 365 * 86_400;
 
 #[contracttype]
 enum Key {
@@ -29,6 +31,8 @@ enum Key {
     TillWasm,
     Mandate(u64),
     Till(Address),
+    /// Payer and token: the ledger their shared allowance runs until.
+    Until(Address, Address),
 }
 
 #[contracttype]
@@ -49,6 +53,8 @@ pub struct Mandate {
     pub spent: i128,
     /// What is left of the allowance this mandate reserved.
     pub reserved: i128,
+    /// Last ledger on which the approval for this mandate counts.
+    pub approved_until: u32,
     /// Charges that worked, and their sum.
     pub pulls: u32,
     pub total: i128,
@@ -142,7 +148,7 @@ impl MandateContract {
     /// same signature approves this contract for `cap * periods` of `token`.
     /// The approval lasts until ledger `approve_until`, which the network
     /// limits to about 180 days ahead. A fixed mandate takes its first charge
-    /// right away.
+    /// right away, and is not created if that charge fails.
     pub fn create(
         env: Env,
         payer: Address,
@@ -155,7 +161,13 @@ impl MandateContract {
         approve_until: u32,
     ) -> Result<u64, Error> {
         payer.require_auth();
-        if cap <= 0 || period == 0 || periods == 0 || payer == payee {
+        if cap <= 0
+            || period == 0
+            || period > LONGEST_PERIOD
+            || periods == 0
+            || payer == payee
+            || approve_until < env.ledger().sequence()
+        {
             return Err(Error::BadTerms);
         }
         let reserved = cap.checked_mul(periods as i128).ok_or(Error::BadTerms)?;
@@ -173,6 +185,7 @@ impl MandateContract {
             mark: env.ledger().timestamp(),
             spent: 0,
             reserved,
+            approved_until: approve_until,
             pulls: 0,
             total: 0,
             misses: 0,
@@ -188,7 +201,11 @@ impl MandateContract {
         }
         .publish(&env);
         if fixed {
-            collect_fixed(&env, id, &mut m);
+            // Not a `try`: a sign-up that cannot pay fails as a whole, with the
+            // token's own reason, and leaves no mandate or approval behind.
+            pull(&env, &m, cap);
+            m.mark += period;
+            collected(&env, id, &mut m, cap);
         }
         save(&env, id, &m);
         Ok(id)
@@ -230,24 +247,15 @@ impl MandateContract {
             m.mark += (now - m.mark) / m.period * m.period;
             m.spent = 0;
         }
-        if amount <= 0 || m.spent + amount > m.cap {
+        if amount <= 0 || amount > m.cap - m.spent {
             return Err(Error::OverCap);
         }
-        if amount > m.reserved {
+        if amount > approved(&env, &m) {
             return Err(Error::AllowanceSpent);
         }
-        let this = env.current_contract_address();
-        token::TokenClient::new(&env, &m.token).transfer_from(&this, &m.payer, &m.payee, &amount);
+        pull(&env, &m, amount);
         m.spent += amount;
-        m.reserved -= amount;
-        m.pulls += 1;
-        m.total += amount;
-        Pulled {
-            id,
-            payee: m.payee.clone(),
-            amount,
-        }
-        .publish(&env);
+        collected(&env, id, &mut m, amount);
         save(&env, id, &m);
         Ok(())
     }
@@ -262,11 +270,13 @@ impl MandateContract {
         }
         m.payer.require_auth();
         let more = m.cap.checked_mul(periods as i128).ok_or(Error::BadTerms)?;
-        if more <= 0 {
+        if more <= 0 || approve_until < env.ledger().sequence() {
             return Err(Error::BadTerms);
         }
         add_allowance(&env, &m.token, &m.payer, more, approve_until);
-        m.reserved += more;
+        // What was left of an approval that ran out is gone, not carried over.
+        m.reserved = approved(&env, &m) + more;
+        m.approved_until = approve_until;
         // A renewal clears past misses, so keepers that gave up try again.
         m.misses = 0;
         Renewed {
@@ -347,8 +357,7 @@ impl MandateContract {
 fn collect_fixed(env: &Env, id: u64, m: &mut Mandate) -> bool {
     let this = env.current_contract_address();
     let now = env.ledger().timestamp();
-    let covered = m.reserved >= m.cap;
-    let paid = covered
+    let paid = approved(env, m) >= m.cap
         && matches!(
             token::TokenClient::new(env, &m.token)
                 .try_transfer_from(&this, &m.payer, &m.payee, &m.cap),
@@ -359,16 +368,7 @@ fn collect_fixed(env: &Env, id: u64, m: &mut Mandate) -> bool {
         m.mark = now + m.period;
     }
     if paid {
-        m.reserved -= m.cap;
-        m.pulls += 1;
-        m.total += m.cap;
-        m.misses = 0;
-        Pulled {
-            id,
-            payee: m.payee.clone(),
-            amount: m.cap,
-        }
-        .publish(env);
+        collected(env, id, m, m.cap);
     } else {
         m.misses += 1;
         Missed {
@@ -381,8 +381,39 @@ fn collect_fixed(env: &Env, id: u64, m: &mut Mandate) -> bool {
     paid
 }
 
+/// What this mandate may still collect. Nothing once its own approval has run
+/// out: the payer's allowance is shared by all their mandates for the token, so
+/// a lapsed mandate would otherwise live on a newer one's approval.
+fn approved(env: &Env, m: &Mandate) -> i128 {
+    if env.ledger().sequence() > m.approved_until {
+        0
+    } else {
+        m.reserved
+    }
+}
+
+fn pull(env: &Env, m: &Mandate, amount: i128) {
+    let this = env.current_contract_address();
+    token::TokenClient::new(env, &m.token).transfer_from(&this, &m.payer, &m.payee, &amount);
+}
+
+/// Book `amount` that has just reached the payee.
+fn collected(env: &Env, id: u64, m: &mut Mandate, amount: i128) {
+    m.reserved -= amount;
+    m.pulls += 1;
+    m.total += amount;
+    m.misses = 0;
+    Pulled {
+        id,
+        payee: m.payee.clone(),
+        amount,
+    }
+    .publish(env);
+}
+
 /// Raise the payer's allowance to this contract by `more`, valid until the
-/// ledger the payer chose and signed. The payer's signature on the outer call
+/// ledger the payer chose and signed, or later when another of their mandates
+/// already runs longer: a token keeps one end date per payer. The payer's signature on the outer call
 /// covers the approval, so the ledger must be an argument: a value computed
 /// here would differ between simulation and execution and break that
 /// signature.
@@ -390,7 +421,13 @@ fn add_allowance(env: &Env, token: &Address, payer: &Address, more: i128, until:
     let this = env.current_contract_address();
     let client = token::TokenClient::new(env, token);
     let total = client.allowance(payer, &this) + more;
+    let key = Key::Until(payer.clone(), token.clone());
+    let until = until.max(env.storage().persistent().get(&key).unwrap_or(0));
     client.approve(payer, &this, &total, &until);
+    env.storage().persistent().set(&key, &until);
+    env.storage()
+        .persistent()
+        .extend_ttl(&key, KEEP_BELOW, KEEP_FOR);
 }
 
 fn load(env: &Env, id: u64) -> Result<Mandate, Error> {
