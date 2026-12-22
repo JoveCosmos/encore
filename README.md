@@ -52,6 +52,8 @@ stellar.expert, and `npm run demo` prints the hash of each step, so nothing here
 
 ## How to run
 
+Live on Stellar testnet: https://encore.gatahub.zone (nothing to install). To run it yourself:
+
 Needs Node 20 or newer. No keys, no environment variables, no build step.
 
 ```sh
