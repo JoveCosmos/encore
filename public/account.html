@@ -4,19 +4,24 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>My payments, Encore</title>
+<link rel="icon" href="/mark.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/app.css">
 </head>
 <body>
 <main class="wrap">
+  <p class="soft gap" id="loading" role="status">Loading...</p>
+  <noscript><p class="notice gap">Encore needs JavaScript to talk to your wallet and the network.</p></noscript>
   <section class="gap stack" id="signedOut" hidden>
-    <h2>Everything you have agreed to pay</h2>
-    <p class="soft">Connect your wallet to see your subscriptions and budgets, renew them, or cancel them. Cancelling takes effect at once and needs nobody's permission.</p>
+    <h1 class="page">Everything you have agreed to pay</h1>
+    <p class="soft">Connect your wallet to see your subscriptions and budgets, renew them, or cancel them. Cancelling takes effect at once and needs nobody's permission. No wallet yet? Pick a demo wallet.</p>
     <button class="primary" onclick="chooseWallet()">Connect wallet</button>
   </section>
 
   <div id="signedIn" hidden>
+    <h1 class="page gap">My payments</h1>
+    <p class="notice good" id="fresh" role="status" style="margin-top:20px" hidden></p>
     <section class="gap stack">
-      <h2>My wallet</h2>
+      <h2>In my wallet</h2>
       <p id="balances" class="num"></p>
     </section>
 
@@ -27,13 +32,13 @@
 
     <section class="gap stack">
       <h2>Grant a budget</h2>
-      <p class="soft">Let a service or an AI agent draw from your wallet, up to a cap per period. It can only send the money to itself, never more than the cap, and you can revoke it here.</p>
+      <p class="soft">Let a service or an AI agent draw from your wallet, up to a cap per period. It can only send the money to itself, never more than the cap, and you can cancel it here.</p>
       <form class="fields" id="budgetForm">
-        <label style="grid-column: 1 / -1"><span>Who may draw (a Stellar address)</span><input name="payee" class="mono" placeholder="G..." required></label>
+        <label style="grid-column: 1 / -1"><span>Who may draw (a Stellar address)</span><input name="payee" class="mono" placeholder="G..." autocomplete="off" spellcheck="false" required></label>
         <label><span>Cap per period</span><input name="cap" inputmode="decimal" placeholder="5.00" required></label>
         <label><span>Token</span><select name="token"></select></label>
         <label><span>Period</span><select name="period"></select></label>
-        <label><span>Periods approved</span><select name="periods"><option>7</option><option selected>30</option><option>90</option></select></label>
+        <label><span>Periods approved</span><select name="periods"></select></label>
         <button class="primary">Grant budget</button>
       </form>
     </section>
@@ -47,23 +52,27 @@ function card(m) {
   const me = wallet.address;
   const left = BigInt(m.reserved) / BigInt(m.cap);
   const rows = m.fixed
-    ? [['Amount', `${money(m.cap, m.token)} ${every(m.period)}`], ['Next charge', m.active ? when(m.mark) : 'None'],
+    ? [['Amount', `${money(m.cap, m.token)} ${every(m.period)}`], ['Next charge', nextCharge(m)],
        ['Paid so far', `${money(m.total, m.token)} in ${m.pulls} ${m.pulls === 1 ? 'charge' : 'charges'}`], ['Approved charges left', String(left)]]
-    : [['Cap', `${money(m.cap, m.token)} ${every(m.period)}`], ['Used this period', money(m.spent, m.token)],
+    : [['Cap', `${money(m.cap, m.token)} ${every(m.period)}`], ['Used this period', money(spentNow(m), m.token)],
        ['Drawn in total', `${money(m.total, m.token)} in ${m.pulls} ${m.pulls === 1 ? 'draw' : 'draws'}`], ['Approval left', money(m.reserved, m.token)]];
-  const actions = el('div', { style: 'display:flex;gap:8px;flex-wrap:wrap' });
+  const actions = el('div', { className: 'row' });
   if (m.active) {
+    // One approval cannot run further ahead than the network allows, so offer what still fits.
+    const more = Math.min(m.fixed ? 6 : 30, mostPeriods(m.period) - (lapsed(m) ? 0 : Math.ceil(Number(m.reserved) / Number(m.cap))));
+    const text = `${more} more ${m.fixed ? 'charge' : 'period'}${more === 1 ? '' : 's'}`;
     actions.append(
-      el('button', { className: 'small', textContent: m.fixed ? 'Approve 6 more charges' : 'Approve 30 more periods', onclick: async (ev) => {
-        if (await act('renew', { id: m.id, periods: m.fixed ? 6 : 30 }, ev.target)) { toast('Renewed'); draw(); }
-      } }),
-      el('button', { className: 'small', textContent: 'Cancel', onclick: async (ev) => {
+      more < 1 ? el('span', { className: 'soft fine', textContent: 'Approved as far ahead as Stellar allows. You can renew later.' })
+        : el('button', { className: 'small', textContent: `Approve ${text}`, onclick: async (ev) => {
+          if (await act('renew', { id: m.id, periods: more }, ev.target)) { toast(`Renewed, ${text} approved.`); draw(); }
+        } }),
+      el('button', { className: 'small', textContent: m.fixed ? 'Cancel subscription' : 'Cancel budget', onclick: async (ev) => {
         if (await act('cancel', { id: m.id, by: me }, ev.target)) { toast('Cancelled. Nothing more can be taken.'); draw(); }
       } }));
   }
   return el('div', { className: 'card stack' },
     el('div', { style: 'display:flex;justify-content:space-between;gap:12px;flex-wrap:wrap;align-items:center' },
-      el('h3', {}, (m.fixed ? 'Subscription ' : 'Budget ') + m.id + ' to ', el('span', { className: 'mono', textContent: short(m.payee), title: m.payee })),
+      el('h3', {}, (m.fixed ? 'Subscription ' : 'Budget ') + m.id + ' to ', who(m.payee)),
       mark(mandateStatus(m))),
     el('dl', { className: 'kv' }, ...rows.flatMap(([k, v]) => [el('dt', { textContent: k }), el('dd', { className: 'num', textContent: v })])),
     actions);
@@ -73,31 +82,46 @@ async function draw() {
   const me = wallet.address;
   $('#signedOut').hidden = Boolean(me);
   $('#signedIn').hidden = !me;
-  if (!me) return;
+  if (!me) return changed(null);
   const [mandates, ...balances] = await Promise.all([
     api(`/api/mandates?payer=${me}`),
     ...config.tokens.map((t) => api(`/api/balance?address=${me}&token=${t.id}`)),
   ]);
-  $('#balances').textContent = config.tokens.map((t, i) => balances[i].balance === null ? `${t.code}: no trustline yet` : roughly(balances[i].balance, t.id)).join(', ');
-  $('#list').replaceChildren(...(mandates.length ? mandates.map(card) : [el('p', { className: 'empty', textContent: 'You have not agreed to any recurring payment with this wallet.' })]));
+  $('#balances').textContent = config.tokens.map((t, i) => balances[i].balance === null ? `no ${t.code} (this wallet has no ${t.code} trustline)` : roughly(balances[i].balance, t.id)).join(', ');
+  // After subscribing, the pay page sends people here with the new number.
+  const started = mandates.find((m) => m.id === new URLSearchParams(location.search).get('new'));
+  $('#fresh').hidden = !started?.active;
+  const unpaid = started && started.pulls === 0;
+  $('#fresh').className = unpaid ? 'notice' : 'notice good';
+  if (unpaid) $('#fresh').textContent = `Subscription ${started.id} was made, but the first charge of ${money(started.cap, started.token)} could not be taken. Your wallet does not hold enough. Add ${tokenById(started.token).code} before the next charge, or cancel below.`;
+  else if (started) $('#fresh').textContent = `Subscription ${started.id} is active. ${money(started.cap, started.token)} was charged at the start, the rest follows ${every(started.period)}. You can cancel below.`;
+  if (!changed([me, mandates, mandates.map((m) => [nextCharge(m), spentNow(m)])])) return;
+  $('#list').replaceChildren(...(mandates.length ? mandates.map(card) : [el('p', { className: 'empty', textContent: 'This wallet has not agreed to any recurring payment. Subscribe through a merchant link, or grant a budget below.' })]));
 }
 
 start('/account', async () => {
   $('#budgetForm select[name=token]').replaceChildren(...config.tokens.map((t) => el('option', { value: t.code, textContent: t.code })));
-  $('#budgetForm select[name=period]').replaceChildren(...PERIODS.slice(1, 5).map(([s, n]) => el('option', { value: s, textContent: 'Per ' + n, selected: s === 86400 })));
+  $('#budgetForm select[name=period]').replaceChildren(...PERIODS.slice(1, 5).map(([s, n]) => el('option', { value: s, textContent: 'Per ' + n, defaultSelected: s === 86400 })));
+  const period = $('#budgetForm select[name=period]');
+  const counts = () => $('#budgetForm select[name=periods]').replaceChildren(...countOptions([3, 5, 7, 24, 30, 90], 30, period.value));
+  period.onchange = counts;
+  $('#budgetForm').onreset = () => setTimeout(counts);
+  counts();
   await draw();
-});
+}, draw);
 $('#budgetForm').onsubmit = async (ev) => {
   ev.preventDefault();
   const f = new FormData(ev.target);
   try {
     const token = tokenByCode(f.get('token'));
+    const payee = f.get('payee').trim();
+    if (!StellarSdk.StrKey.isValidEd25519PublicKey(payee) && !StellarSdk.StrKey.isValidContract(payee)) throw new Error('That is not a Stellar address. It starts with G or C and has 56 characters.');
+    if (payee === wallet.address) throw new Error('That is your own address. Enter the address of the service that may draw.');
     const cap = toUnits(f.get('cap'), token.decimals);
-    const done = await act('budget', { payer: wallet.address, payee: f.get('payee').trim(), token: token.id, cap, period: Number(f.get('period')), periods: Number(f.get('periods')) }, ev.submitter);
-    if (done) { toast('Budget granted'); ev.target.reset(); draw(); }
+    const done = await act('budget', { payer: wallet.address, payee, token: token.id, cap, period: Number(f.get('period')), periods: Number(f.get('periods')) }, ev.submitter);
+    if (done) { toast('Budget granted. It is listed above.'); ev.target.reset(); draw(); }
   } catch (e) { toast(e.message, true); }
 };
-setInterval(() => draw().catch(() => {}), 8000);
 </script>
 </body>
 </html>
