@@ -151,12 +151,13 @@ async function pass() {
   const latest = health.latestLedger;
   const oldest = firstLedger(health, 0);
   const from = firstLedger(health, state.next);
-  if (from > latest) return;
   // Each part is stored as soon as it is complete. A part that fails is read
   // again by the next pass, and nothing is stored twice.
   try {
-    await readMandates(from, latest);
-    state.next = latest + 1;
+    if (from <= latest) {
+      await readMandates(from, latest);
+      state.next = latest + 1;
+    }
     persist();
     const count = Number(await read(config.mandate, 'count', [], latest));
     for (let id = 1; id <= count; id++) if (!state.mandates[id] && !state.stale.includes(String(id))) state.stale.push(String(id));
