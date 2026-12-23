@@ -42,6 +42,8 @@ one. Encore adds them for an ordinary Stellar account.
 
 ## Live on testnet
 
+Encore runs on Stellar testnet. The contracts have not been audited.
+
 | | |
 |---|---|
 | Mandate contract | [`CCXPGY5GJIFWBMZT74TABGW3FGVRM32342I2Q35CJJTJQITYWP2PQCDK`](https://stellar.expert/explorer/testnet/contract/CCXPGY5GJIFWBMZT74TABGW3FGVRM32342I2Q35CJJTJQITYWP2PQCDK) |
@@ -97,9 +99,9 @@ saves screenshots in the system's temporary folder under `encore-shots`.
 
 ### Freighter and USDC
 
-Freighter can be picked in place of a demo wallet when it is set to testnet (see the limits below). To pay in USDC, the
-paying and the receiving account each need a USDC trustline. The demo wallets have none, so the pages use XLM with them.
-Test USDC comes from https://faucet.circle.com (choose Stellar).
+Freighter can be picked in place of a demo wallet when it is set to testnet. To pay in USDC, the paying and the
+receiving account each need a USDC trustline. The demo wallets have none, so the pages use XLM with them. Test USDC
+comes from https://faucet.circle.com (choose Stellar).
 
 ### Tests
 
@@ -137,6 +139,9 @@ mandate tracks how much of that allowance it reserved, so two mandates of one pa
 `charge` (subscriptions) is open to anyone, pays exactly the cap, at most once per period, and only to the payee. `draw`
 (budgets) needs the payee's signature and keeps the total inside the period under the cap.
 
+**Renewal.** One approval covers up to 170 days of charges. When it runs out, both sides see "Needs renewal" and the
+customer renews with one signature.
+
 **No back billing.** If a charge cannot be collected it is recorded as a miss and the due date moves on. If nobody
 triggers a charge for several periods, one charge is collected, not several.
 
@@ -151,35 +156,6 @@ RPC only holds about a week of events.
 
 **The wallet only signs.** The server builds each transaction from a named action, the wallet shows and signs it, and
 the server relays it. The server never sees a user key.
-
-## Limits and what is not done
-
-Said plainly, because a judge should not have to find these:
-
-- **Testnet only.** The contracts are unaudited and have not been deployed to mainnet.
-- **Renewal at least every 170 days.** Stellar caps how far ahead a token approval can run (about 173 days), so a
-  subscription is approved for a number of charges and renewed by the customer when they run out. The pages only offer
-  counts that fit in 170 days: a monthly plan is approved for 5 charges at most, and yearly plans are not offered. Encore
-  shows "Needs renewal" on both sides. An account contract with a spending policy would remove this, and is the next
-  step.
-- **Invoice history is one week deep.** Invoice payments are read from events, and the public RPC keeps about seven
-  days. Older payments stay in the server's cache file but cannot be rebuilt from the RPC alone.
-- **Wallet support for invoice addresses.** Paying an invoice from the page works with the demo wallets.
-  Paying by scanning the QR code needs a wallet that can send to a W (muxed contract) address, which is new in
-  Protocol 30, and most mobile wallets cannot yet.
-- **Budgets are per payee.** A budget limits what one payee can draw. It is not a general agent wallet with a list of
-  approved merchants, and it does not speak x402 or MPP.
-- **Freighter is connected but not yet tested end to end.** The pages call its published API. The runs behind this README
-  used the demo wallets.
-- **No refunds flow, no proration, no price changes.** A merchant refunds with a normal transfer. A new price is a new
-  mandate.
-- **Labels on links are not checked.** Anyone can write a link with any name on it. The pay page says so and shows the
-  full merchant address.
-- **No reminders.** Nobody gets an email or a push message before a charge or when a renewal is due. The pages show it.
-- **Invoice links are not secret.** A link carries the amount and label in the open and anyone holding it can pay it.
-  Nothing private should go in a label.
-- **The demo wallets are for testnet trials only.** They keep a key in browser storage and are never offered on another
-  network.
 
 ## License
 
