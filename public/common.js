@@ -316,7 +316,7 @@ function frame(current) {
   wallet.onChange(draw);
   draw();
   document.body.prepend(el('header', { className: 'top' }, el('div', { className: 'wrap' },
-    el('a', { className: 'brand', href: '/' }, 'Enc', el('b', { textContent: 'o' }), 're'),
+    el('a', { className: 'brand', href: '/' }, el('img', { src: '/mark.svg?v=2', alt: '', width: 34, height: 34 }), 'Encore'),
     el('nav', { className: 'main', ariaLabel: 'Main' }, ...links.map(([href, text]) => {
       const a = el('a', { href, textContent: text });
       if (href === current) a.setAttribute('aria-current', 'page');

@@ -1,3 +1,5 @@
+<img src="public/mark.svg" width="72" height="72" alt="Encore logo">
+
 # Encore
 
 Subscriptions, spending budgets and checkout for Stellar tokens. No accounts, no custody.
