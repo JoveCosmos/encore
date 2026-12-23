@@ -1,14 +1,16 @@
 // Browser walk: drives headless Chrome (google-chrome on the PATH) over the debugging pipe.
 // separate browser profiles walk through the pages on testnet.
 import { spawn } from 'node:child_process';
-import { writeFileSync, mkdtempSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdtempSync, mkdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const BASE = process.env.ENCORE_URL || 'http://127.0.0.1:8930';
 const SHOTS = process.env.ENCORE_SHOTS || join(tmpdir(), 'encore-shots');
 mkdirSync(SHOTS, { recursive: true });
 const dir = mkdtempSync(join(tmpdir(), 'encore-walk-'));
-const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-pipe', `--user-data-dir=${dir}`, '--window-size=1280,900'], { stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
+// Everything Chrome writes stays in this one folder, which is deleted at the end.
+mkdirSync(join(dir, 'tmp'));
+const chrome = spawn('google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', '--remote-debugging-pipe', `--user-data-dir=${dir}`, '--window-size=1280,900'], { env: { ...process.env, TMPDIR: join(dir, 'tmp') }, stdio: ['ignore', 'ignore', 'ignore', 'pipe', 'pipe'] });
 let seq = 0, buf = '';
 const waiting = new Map(); const logs = [];
 chrome.stdio[4].on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\0')) >= 0) { const m = JSON.parse(buf.slice(0, i)); buf = buf.slice(i + 1);
@@ -31,6 +33,7 @@ async function page(url, width = 1280) {
   };
   await p.go(url); return p;
 }
+let failed = false;
 try {
   const m = await page('/merchant');
   await m.shot('01-merchant-signed-out');
@@ -75,6 +78,11 @@ try {
   const ph = await page('/', 390); await sleep(1500); await ph.shot('10-home-phone');
   const pm = await page(invLink, 390); await sleep(2500); await pm.shot('11-invoice-phone');
   console.log('PASS');
-} catch (e) { console.log('FAIL', e.message); }
+} catch (e) { failed = true; console.log('FAIL', e.message); }
 console.log(logs.slice(0, 15).join('\n'));
-chrome.kill();
+const gone = new Promise((done) => chrome.once('exit', done));
+send('Browser.close').catch(() => {});
+await Promise.race([gone, sleep(5000)]);
+chrome.kill('SIGKILL');
+rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+process.exit(failed ? 1 : 0);
